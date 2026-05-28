@@ -379,12 +379,23 @@ function splitMergedWall(wallId) {
   const room = findRoomForWall(wallId);
   if (!wall || !room) return;
   const wallIndexValue = wallIndex(room, wallId);
-  const targets = [wall, ...sharedWallLinksFor(room, wallIndexValue).map((link) => link.wall)];
-  targets.forEach((target) => {
-    target.faces = normalizeWallFaces(target.faces, target.photos);
-    target.faces.outside.role = "inner";
-    target.faces.outside.noPanel = defaultWallFaceNoPanel("outside", "inner");
-    target.faces.outside.mergeLength = "";
+  const gap = 0.3;
+  const links = sharedWallLinksFor(room, wallIndexValue);
+  links.forEach((link) => {
+    const direction = [
+      { x: 0, y: -gap },
+      { x: gap, y: 0 },
+      { x: 0, y: gap },
+      { x: -gap, y: 0 },
+    ][wallIndexValue] || { x: gap, y: 0 };
+    link.room.layout.x += direction.x;
+    link.room.layout.y += direction.y;
+    clampLayout(link.room);
+    if (roomsShareWall(room, link.room)) {
+      room.layout.x -= direction.x;
+      room.layout.y -= direction.y;
+      clampLayout(room);
+    }
   });
   refreshMetrics();
   renderPlanOnly();
@@ -495,6 +506,7 @@ function wallFaceTextureLabel(faceKey) {
 
 function wallFaceControlsHtml(wall, room, wallIndexValue, compact = false) {
   const oppositeRole = wallOppositeRole(wall, room, wallIndexValue);
+  const sharedLinks = sharedWallLinksFor(room, wallIndexValue);
   const lengths = effectiveWallPanelLength(wall, room, wallIndexValue);
   const mergeLength = wall?.faces?.outside?.mergeLength ?? "";
   const defaultInsideLength = wallLengthForRoom(room, wall);
@@ -520,7 +532,7 @@ function wallFaceControlsHtml(wall, room, wallIndexValue, compact = false) {
         ${mergeLengthInput}
       </label>
       ${
-        oppositeRole === "merged"
+        oppositeRole === "merged" && sharedLinks.length
           ? `<button class="wall-face-split" data-action="split-merged-wall" data-wall-id="${html(wall.id)}">拆分合并墙</button>`
           : ""
       }
