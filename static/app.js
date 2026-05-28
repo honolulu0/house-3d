@@ -58,7 +58,9 @@ let state = null;
 let saveTimer = null;
 let saving = false;
 let pendingPhotoWallId = null;
+let pendingPhotoFace = "inside";
 let buildingDialogOpen = false;
+let mobileQuickOpen = false;
 let threeModulePromise = null;
 let THREE = null;
 let modelScene = null;
@@ -94,8 +96,8 @@ function newWall(name) {
 
 function defaultWallFaces() {
   return {
-    inside: { noPanel: null, panelLength: "" },
-    outside: { role: "auto", noPanel: null, mergeLength: "", panelLength: "" },
+    inside: { noPanel: null, panelLength: "", photos: [] },
+    outside: { role: "auto", noPanel: null, mergeLength: "", panelLength: "", photos: [] },
   };
 }
 
@@ -212,24 +214,30 @@ function normalizeRoom(room, roomIndex) {
       wall.length = wall.length ?? "";
       wall.height = wall.height ?? "2.8";
       wall.notes = wall.notes || "";
-      wall.faces = normalizeWallFaces(wall.faces);
+      wall.photos = Array.isArray(wall.photos) ? wall.photos : [];
+      wall.faces = normalizeWallFaces(wall.faces, wall.photos);
       wall.openings = Array.isArray(wall.openings) ? wall.openings : [];
       wall.openings.forEach(normalizeOpening);
-      wall.photos = Array.isArray(wall.photos) ? wall.photos : [];
     });
     ensureRoomLayout(room, roomIndex);
 }
 
-function normalizeWallFaces(faces) {
+function normalizePhotoList(photos) {
+  return Array.isArray(photos) ? photos : [];
+}
+
+function normalizeWallFaces(faces, legacyPhotos = []) {
   const defaults = defaultWallFaces();
   const insideFace = faces?.inside || faces?.room || faces?.inner || {};
   const outsideFace = faces?.outside || faces?.opposite || faces?.outer || {};
+  const legacyPhotoList = normalizePhotoList(legacyPhotos);
   return {
     inside: {
       ...defaults.inside,
       ...insideFace,
       noPanel: insideFace.noPanel === true ? true : insideFace.noPanel === false ? false : null,
       panelLength: insideFace.panelLength ?? insideFace.availableLength ?? "",
+      photos: normalizePhotoList(insideFace.photos).length ? normalizePhotoList(insideFace.photos) : legacyPhotoList,
     },
     outside: {
       ...defaults.outside,
@@ -238,6 +246,7 @@ function normalizeWallFaces(faces) {
       noPanel: outsideFace.noPanel === true ? true : outsideFace.noPanel === false ? false : null,
       mergeLength: outsideFace.mergeLength ?? "",
       panelLength: outsideFace.panelLength ?? outsideFace.availableLength ?? "",
+      photos: normalizePhotoList(outsideFace.photos),
     },
   };
 }
@@ -365,6 +374,25 @@ function setWallFaceRole(wall, faceKey, role) {
   wall.faces[faceKey].noPanel = role === "auto" ? null : defaultWallFaceNoPanel(faceKey, role);
 }
 
+function splitMergedWall(wallId) {
+  const wall = findWall(wallId);
+  const room = findRoomForWall(wallId);
+  if (!wall || !room) return;
+  const wallIndexValue = wallIndex(room, wallId);
+  const targets = [wall, ...sharedWallLinksFor(room, wallIndexValue).map((link) => link.wall)];
+  targets.forEach((target) => {
+    target.faces = normalizeWallFaces(target.faces, target.photos);
+    target.faces.outside.role = "inner";
+    target.faces.outside.noPanel = defaultWallFaceNoPanel("outside", "inner");
+    target.faces.outside.mergeLength = "";
+  });
+  refreshMetrics();
+  renderPlanOnly();
+  renderModelPropertiesOnly();
+  requestModelRender();
+  scheduleSave();
+}
+
 function wallOppositeRole(wall, room, wallIndexValue) {
   const configured = wall?.faces?.outside?.role || wall?.faces?.opposite?.role || "auto";
   if (configured !== "auto") return configured;
@@ -388,6 +416,20 @@ function wallMergeLength(wall, room, wallIndexValue) {
   return sharedLength || Math.max(0, segment.end - segment.start);
 }
 
+function openingNoPanelLength(opening, wallLength) {
+  if (!isOpeningNoPanel(opening)) return 0;
+  const width = Math.min(numeric(opening.width), wallLength);
+  const count = Math.max(1, Math.floor(numeric(opening.count) || 1));
+  return width * count;
+}
+
+function wallOpeningNoPanelLength(wall, wallLength) {
+  return Math.min(
+    wallLength,
+    (wall?.openings || []).reduce((sum, opening) => sum + openingNoPanelLength(opening, wallLength), 0),
+  );
+}
+
 function effectiveWallPanelLength(wall, room, wallIndexValue) {
   const wallLength = wallLengthForRoom(room, wall);
   const oppositeRole = wallOppositeRole(wall, room, wallIndexValue);
@@ -396,11 +438,17 @@ function effectiveWallPanelLength(wall, room, wallIndexValue) {
   const insideLength = wallFaceNoPanel(wall, "inside", oppositeRole) ? 0 : insideAvailableLength;
   const outsideAvailableLength = effectiveOutsidePanelLength(wall, room, wallIndexValue, oppositeRole);
   const outsideLength = wallFaceNoPanel(wall, "outside", oppositeRole) ? 0 : outsideAvailableLength;
+  const openingLength = wallOpeningNoPanelLength(wall, wallLength);
+  const insideFinalLength = Math.max(0, insideLength - openingLength);
+  const outsideFinalLength = Math.max(0, outsideLength - openingLength);
   return {
     insideAvailableLength,
     insideLength,
+    insideFinalLength,
     outsideLength,
+    outsideFinalLength,
     outsideAvailableLength,
+    openingLength,
     mergeLength,
     totalLength: insideLength + outsideLength,
     faceCount: wallFaceCount(wall, room, wallIndexValue),
@@ -431,6 +479,20 @@ function wallFaceLengthInputValue(wall, faceKey, defaultLength) {
   return String(value).trim() === "" ? formatNumber(defaultLength) : value;
 }
 
+function wallFacePhotos(wall, faceKey) {
+  if (!wall) return [];
+  wall.faces = normalizeWallFaces(wall.faces, wall.photos);
+  return wall.faces[faceKey]?.photos || [];
+}
+
+function firstWallFacePhoto(wall, faceKey) {
+  return wallFacePhotos(wall, faceKey)[0] || null;
+}
+
+function wallFaceTextureLabel(faceKey) {
+  return faceKey === "outside" ? "外面" : "内面";
+}
+
 function wallFaceControlsHtml(wall, room, wallIndexValue, compact = false) {
   const oppositeRole = wallOppositeRole(wall, room, wallIndexValue);
   const lengths = effectiveWallPanelLength(wall, room, wallIndexValue);
@@ -438,6 +500,8 @@ function wallFaceControlsHtml(wall, room, wallIndexValue, compact = false) {
   const defaultInsideLength = wallLengthForRoom(room, wall);
   const defaultOutsideLength = defaultOutsidePanelLength(wall, room, wallIndexValue, oppositeRole);
   const displayMergeLength = String(mergeLength).trim() === "" ? formatNumber(lengths.mergeLength) : mergeLength;
+  const insidePanelActive = lengths.insideLength > 0;
+  const outsidePanelActive = lengths.outsideLength > 0;
   const mergeLengthInput = oppositeRole === "merged"
     ? `<input data-wall-face-field="mergeLength" data-wall-face="outside" data-wall-id="${html(wall.id)}" inputmode="decimal" value="${html(displayMergeLength)}" placeholder="${html(formatNumber(wallMergeLength(wall, room, wallIndexValue)))}" />`
     : `<input inputmode="decimal" value="0" disabled />`;
@@ -455,17 +519,24 @@ function wallFaceControlsHtml(wall, room, wallIndexValue, compact = false) {
       <label>合并长度(m)
         ${mergeLengthInput}
       </label>
-      <label class="wall-face-length">内可铺长度(m)
+      ${
+        oppositeRole === "merged"
+          ? `<button class="wall-face-split" data-action="split-merged-wall" data-wall-id="${html(wall.id)}">拆分合并墙</button>`
+          : ""
+      }
+      <label class="wall-face-length${insidePanelActive ? " panel-active" : ""}">内可铺长度(m)
         <input data-wall-face-field="panelLength" data-wall-face="inside" data-wall-id="${html(wall.id)}" inputmode="decimal" value="${html(wallFaceLengthInputValue(wall, "inside", defaultInsideLength))}" placeholder="${html(formatNumber(defaultInsideLength))}" />
+        <span>最终可铺 ${formatNumber(lengths.insideFinalLength)}m</span>
       </label>
-      <label class="wall-face-length">外可铺长度(m)
+      <label class="wall-face-length${outsidePanelActive ? " panel-active" : ""}">外可铺长度(m)
         <input data-wall-face-field="panelLength" data-wall-face="outside" data-wall-id="${html(wall.id)}" inputmode="decimal" value="${html(wallFaceLengthInputValue(wall, "outside", defaultOutsideLength))}" placeholder="${html(formatNumber(defaultOutsideLength))}" />
+        <span>最终可铺 ${formatNumber(lengths.outsideFinalLength)}m</span>
       </label>
-      <label class="check-control">
+      <label class="check-control${insidePanelActive ? " panel-active" : ""}">
         <input type="checkbox" data-wall-face-check="noPanel" data-wall-face="inside" data-wall-id="${html(wall.id)}" ${wallFaceNoPanel(wall, "inside", oppositeRole) ? "checked" : ""} />
         <span>内不设置木墙板</span>
       </label>
-      <label class="check-control">
+      <label class="check-control${outsidePanelActive ? " panel-active" : ""}">
         <input type="checkbox" data-wall-face-check="noPanel" data-wall-face="outside" data-wall-id="${html(wall.id)}" ${wallFaceNoPanel(wall, "outside", oppositeRole) ? "checked" : ""} />
         <span>外不设置木墙板</span>
       </label>
@@ -546,6 +617,7 @@ function setActiveBuilding(buildingId) {
   state.rooms = building.rooms;
   state.activeRoomId = building.activeRoomId;
   selectedRoomId = state.activeRoomId;
+  mobileQuickOpen = false;
   ensureSelection();
 }
 
@@ -1014,7 +1086,7 @@ function applyPreviewBoxStyle(room) {
 }
 
 function previewWallHtml(wall, side) {
-  const photo = wall?.photos?.[0];
+  const photo = firstWallFacePhoto(wall, "inside");
   const imageStyle = photo?.url ? ` style="background-image: url('${html(photo.url)}')"` : "";
   const filled = photo?.url ? " has-photo" : "";
   return `
@@ -1042,7 +1114,7 @@ function wallHtml(wall) {
             <input data-wall-field="height" data-wall-id="${html(wall.id)}" inputmode="decimal" value="${html(wall.height)}" placeholder="例如 2.80" />
           </label>
         </div>
-        <button data-action="choose-photo" data-wall-id="${html(wall.id)}">拍照</button>
+        <button data-action="choose-photo" data-wall-id="${html(wall.id)}" data-wall-face="inside">拍照</button>
       </div>
       <div class="wall-stats">
         <div class="wall-stat"><strong data-wall-metric="${html(wall.id)}:gross">0㎡</strong><span>毛面积</span></div>
@@ -1064,9 +1136,7 @@ function wallHtml(wall) {
         <div class="section-title">
           <h3>照片</h3>
         </div>
-        <div class="photos">
-          ${wall.photos.length ? wall.photos.map((photo) => photoHtml(wall, photo)).join("") : '<div class="empty">点击“拍照”上传这面墙照片。</div>'}
-        </div>
+        ${wallFaceTexturesHtml(wall)}
       </div>
     </article>
   `;
@@ -1239,11 +1309,42 @@ function quickOpeningsHtml(wall) {
   `;
 }
 
-function photoHtml(wall, photo) {
+function photoHtml(wall, photo, faceKey = "inside") {
   return `
     <div class="photo">
-      <img src="${html(photo.url)}" alt="${html(photo.name || wall.name)}" loading="lazy" />
-      <button class="danger" data-action="delete-photo" data-wall-id="${html(wall.id)}" data-photo-id="${html(photo.id)}">删除</button>
+      <img src="${html(photo.url)}" alt="${html(photo.name || `${wall.name}${wallFaceTextureLabel(faceKey)}贴图`)}" loading="lazy" />
+      <button class="danger" data-action="delete-photo" data-wall-id="${html(wall.id)}" data-wall-face="${html(faceKey)}" data-photo-id="${html(photo.id)}">删除</button>
+    </div>
+  `;
+}
+
+function wallFaceTextureHtml(wall, faceKey) {
+  const photos = wallFacePhotos(wall, faceKey);
+  const firstPhoto = photos[0];
+  const label = wallFaceTextureLabel(faceKey);
+  return `
+    <div class="texture-face">
+      <div class="texture-face-head">
+        <strong>${label}贴图</strong>
+        <button class="primary" data-action="choose-photo" data-wall-id="${html(wall.id)}" data-wall-face="${html(faceKey)}">上传${label}</button>
+      </div>
+      ${
+        firstPhoto
+          ? `<div class="texture-chip"><img src="${html(firstPhoto.url)}" alt="${html(wall.name)}${label}贴图" /><span>${html(firstPhoto.name || `${label}墙面贴图`)}</span></div>`
+          : `<div class="empty">暂无${label}贴图</div>`
+      }
+      <div class="photos texture-gallery">
+        ${photos.length ? photos.map((photo) => photoHtml(wall, photo, faceKey)).join("") : ""}
+      </div>
+    </div>
+  `;
+}
+
+function wallFaceTexturesHtml(wall) {
+  return `
+    <div class="texture-faces">
+      ${wallFaceTextureHtml(wall, "inside")}
+      ${wallFaceTextureHtml(wall, "outside")}
     </div>
   `;
 }
@@ -1254,7 +1355,7 @@ function modelPageHtml() {
   const wall = selectedWall();
   const totalArea = state.rooms.reduce((sum, item) => sum + numeric(item.layout.width) * numeric(item.layout.depth), 0);
   return `
-    <main class="model-page">
+    <main class="model-page${mobileQuickOpen ? " quick-open" : ""}">
       <section class="model-summary">
         <div class="metric emphasis">
           <strong>${state.buildings.length}栋</strong>
@@ -1318,8 +1419,8 @@ function modelPageHtml() {
         </aside>
       </section>
 
-      <section class="mobile-quick-entry" data-mobile-quick>
-        ${mobileQuickHtml(room, wall)}
+      <section class="mobile-quick-entry${mobileQuickOpen ? " open" : ""}" data-mobile-quick>
+        ${mobileQuickOpen ? mobileQuickHtml(room, wall) : ""}
       </section>
 
       <section class="model-view-band">
@@ -1361,8 +1462,11 @@ function mobileQuickHtml(room, wall) {
   if (!room || !wall) return "";
   return `
     <div class="quick-head">
-      <strong>快速录入</strong>
-      <span>${html(room.name)}｜${html(wall.name)}</span>
+      <div>
+        <strong>快速录入</strong>
+        <span>${html(room.name)}｜${html(wall.name)}</span>
+      </div>
+      <button data-action="mobile-quick-close">关闭</button>
     </div>
     <div class="quick-grid">
       <label>房间宽(m)
@@ -1384,7 +1488,10 @@ function mobileQuickHtml(room, wall) {
       <label>墙高(m)
         <input data-wall-field="height" data-wall-id="${html(wall.id)}" inputmode="decimal" value="${html(wall.height)}" />
       </label>
-      <button class="primary wide" data-action="choose-photo" data-wall-id="${html(wall.id)}">拍照/传图</button>
+      <div class="quick-texture-actions wide">
+        <button class="primary" data-action="choose-photo" data-wall-id="${html(wall.id)}" data-wall-face="inside">内面传图</button>
+        <button class="primary" data-action="choose-photo" data-wall-id="${html(wall.id)}" data-wall-face="outside">外面传图</button>
+      </div>
     </div>
     ${wallFaceControlsHtml(wall, room, wallIndex(room, wall.id), true)}
     ${quickOpeningsHtml(wall)}
@@ -1394,7 +1501,6 @@ function mobileQuickHtml(room, wall) {
 function modelPropertiesHtml(room, wall) {
   if (!room || !wall) return "";
   const sideIndex = wallIndex(room, wall.id);
-  const firstPhoto = wall.photos?.[0];
   return `
     <section class="section">
       <div class="section-title">
@@ -1448,17 +1554,7 @@ function modelPropertiesHtml(room, wall) {
         </label>
       </div>
       ${wallFaceControlsHtml(wall, room, sideIndex)}
-      <div class="texture-row">
-        <button class="primary" data-action="choose-photo" data-wall-id="${html(wall.id)}">上传贴图</button>
-        ${
-          firstPhoto
-            ? `<div class="texture-chip"><img src="${html(firstPhoto.url)}" alt="${html(wall.name)}" /><span>${html(firstPhoto.name || "墙面贴图")}</span></div>`
-            : `<div class="empty">暂无贴图</div>`
-        }
-      </div>
-      <div class="photos texture-gallery">
-        ${wall.photos.length ? wall.photos.map((photo) => photoHtml(wall, photo)).join("") : ""}
-      </div>
+      ${wallFaceTexturesHtml(wall)}
     </section>
 
     <section class="section">
@@ -1679,6 +1775,10 @@ function planRoomHtml(room) {
       ${planWallLineHtml(room, 1, x, y, width, height)}
       ${planWallLineHtml(room, 2, x, y, width, height)}
       ${planWallLineHtml(room, 3, x, y, width, height)}
+      ${planPanelFaceLinesHtml(room, 0, x, y, width, height)}
+      ${planPanelFaceLinesHtml(room, 1, x, y, width, height)}
+      ${planPanelFaceLinesHtml(room, 2, x, y, width, height)}
+      ${planPanelFaceLinesHtml(room, 3, x, y, width, height)}
       ${planOpeningMarkersHtml(room, 0, x, y, width, height)}
       ${planOpeningMarkersHtml(room, 1, x, y, width, height)}
       ${planOpeningMarkersHtml(room, 2, x, y, width, height)}
@@ -1698,6 +1798,30 @@ function planWallLineHtml(room, index, x, y, width, height) {
     [x, y, x, y + height],
   ][index];
   return `<line class="plan-wall-line${selected}" data-plan-wall-id="${html(wall.id)}" data-plan-room-id="${html(room.id)}" x1="${points[0]}" y1="${points[1]}" x2="${points[2]}" y2="${points[3]}" />`;
+}
+
+function planPanelFaceLinesHtml(room, index, x, y, width, height) {
+  const wall = room.walls[index];
+  const lengths = effectiveWallPanelLength(wall, room, index);
+  const trim = 8;
+  const offset = 9;
+  const lines = [];
+  const addLine = (faceKey, x1, y1, x2, y2) => {
+    lines.push(`<line class="plan-panel-face ${faceKey}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"><title>${html(wallFaceTextureLabel(faceKey))}铺木墙板</title></line>`);
+  };
+  if (lengths.insideFinalLength > 0) {
+    if (index === 0) addLine("inside", x + trim, y + offset, x + width - trim, y + offset);
+    if (index === 1) addLine("inside", x + width - offset, y + trim, x + width - offset, y + height - trim);
+    if (index === 2) addLine("inside", x + trim, y + height - offset, x + width - trim, y + height - offset);
+    if (index === 3) addLine("inside", x + offset, y + trim, x + offset, y + height - trim);
+  }
+  if (lengths.outsideFinalLength > 0) {
+    if (index === 0) addLine("outside", x + trim, y - offset, x + width - trim, y - offset);
+    if (index === 1) addLine("outside", x + width + offset, y + trim, x + width + offset, y + height - trim);
+    if (index === 2) addLine("outside", x + trim, y + height + offset, x + width - trim, y + height + offset);
+    if (index === 3) addLine("outside", x - offset, y + trim, x - offset, y + height - trim);
+  }
+  return lines.join("");
 }
 
 function planOpeningMarkersHtml(room, index, x, y, width, height) {
@@ -1780,6 +1904,58 @@ function snapValue(value) {
   return Math.round(value * 4) / 4;
 }
 
+function snapMoveDeltaToRoomEdges(startLayouts, movingRoomIds, deltaX, deltaY, threshold = 0.18) {
+  if (!layoutSnap) return { x: deltaX, y: deltaY, snappedX: false, snappedY: false };
+  const movingIds = new Set(movingRoomIds);
+  const movingLayouts = movingRoomIds.map((id) => startLayouts[id]).filter(Boolean);
+  if (!movingLayouts.length) return { x: deltaX, y: deltaY, snappedX: false, snappedY: false };
+  const movedEdges = movingLayouts.reduce(
+    (edges, layout) => {
+      const next = roomEdgesFromLayout({ ...layout, x: layout.x + deltaX, y: layout.y + deltaY });
+      return {
+        left: Math.min(edges.left, next.left),
+        right: Math.max(edges.right, next.right),
+        top: Math.min(edges.top, next.top),
+        bottom: Math.max(edges.bottom, next.bottom),
+      };
+    },
+    { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity },
+  );
+  const targets = state.rooms
+    .filter((room) => !movingIds.has(room.id))
+    .map((room) => roomEdgesFromLayout(startLayouts[room.id] || room.layout));
+
+  const nearestCorrection = (sourceValues, targetValues) => {
+    let best = null;
+    sourceValues.forEach((source) => {
+      targetValues.forEach((target) => {
+        const correction = target - source;
+        const distance = Math.abs(correction);
+        if (distance <= threshold && (!best || distance < best.distance)) {
+          best = { correction, distance };
+        }
+      });
+    });
+    return best?.correction ?? null;
+  };
+
+  const correctionX = nearestCorrection(
+    [movedEdges.left, movedEdges.right],
+    targets.flatMap((edges) => [edges.left, edges.right]),
+  );
+  const correctionY = nearestCorrection(
+    [movedEdges.top, movedEdges.bottom],
+    targets.flatMap((edges) => [edges.top, edges.bottom]),
+  );
+
+  return {
+    x: correctionX === null ? deltaX : deltaX + correctionX,
+    y: correctionY === null ? deltaY : deltaY + correctionY,
+    snappedX: correctionX !== null,
+    snappedY: correctionY !== null,
+  };
+}
+
 function clampLayout(room) {
   room.layout.x = Math.max(0, numberValue(room.layout.x));
   room.layout.y = Math.max(0, numberValue(room.layout.y));
@@ -1795,6 +1971,7 @@ function selectRoom(roomId) {
   selectedRoomId = room.id;
   state.activeRoomId = room.id;
   activeBuilding().activeRoomId = room.id;
+  mobileQuickOpen = false;
   if (!room.walls.some((wall) => wall.id === selectedWallId)) {
     selectedWallId = room.walls[0]?.id || null;
   }
@@ -1836,8 +2013,16 @@ function renderModelPropertiesOnly() {
   const room = selectedRoom();
   const wall = selectedWall();
   if (panel) panel.innerHTML = modelPropertiesHtml(room, wall);
+  renderMobileQuickOnly(room, wall);
+}
+
+function renderMobileQuickOnly(room = selectedRoom(), wall = selectedWall()) {
+  const page = document.querySelector(".model-page");
+  if (page) page.classList.toggle("quick-open", mobileQuickOpen);
   const quick = document.querySelector("[data-mobile-quick]");
-  if (quick) quick.innerHTML = mobileQuickHtml(room, wall);
+  if (!quick) return;
+  quick.classList.toggle("open", mobileQuickOpen);
+  quick.innerHTML = mobileQuickOpen ? mobileQuickHtml(room, wall) : "";
 }
 
 function refreshModelFieldsOnly() {
@@ -2170,10 +2355,13 @@ function deleteOpening(wallId, openingId) {
   render();
 }
 
-function deletePhoto(wallId, photoId) {
+function deletePhoto(wallId, photoId, faceKey = "inside") {
   const wall = findWall(wallId);
   if (!wall) return;
-  wall.photos = wall.photos.filter((photo) => photo.id !== photoId);
+  wall.faces = normalizeWallFaces(wall.faces, wall.photos);
+  const face = ["inside", "outside"].includes(faceKey) ? faceKey : "inside";
+  wall.faces[face].photos = wallFacePhotos(wall, face).filter((photo) => photo.id !== photoId);
+  wall.photos = wall.faces.inside.photos;
   requestJson(`/api/photos/${encodeURIComponent(photoId)}`, { method: "DELETE" }).catch(console.error);
   scheduleSave();
   render();
@@ -2198,7 +2386,7 @@ function exportCsv() {
           wall.name,
           wall.length,
           wall.height,
-          `${wallFaceRoleLabel[value.oppositeRole]} / 内${wallFaceNoPanel(wall, "inside", value.oppositeRole) ? "不铺" : `铺${formatNumber(value.insideAvailableLength)}m`} / 外${wallFaceNoPanel(wall, "outside", value.oppositeRole) ? "不铺" : `铺${formatNumber(value.outsideAvailableLength)}m`}`,
+          `${wallFaceRoleLabel[value.oppositeRole]} / 内${wallFaceNoPanel(wall, "inside", value.oppositeRole) ? "不铺" : `铺${formatNumber(value.insideAvailableLength)}m 最终${formatNumber(value.insideFinalLength)}m`} / 外${wallFaceNoPanel(wall, "outside", value.oppositeRole) ? "不铺" : `铺${formatNumber(value.outsideAvailableLength)}m 最终${formatNumber(value.outsideFinalLength)}m`}`,
           formatNumber(value.mergeLength),
           formatNumber(value.totalLength),
           formatNumber(value.gross),
@@ -2276,15 +2464,19 @@ async function compressImage(file) {
 async function uploadPhotos(files) {
   const wall = findWall(pendingPhotoWallId);
   if (!wall || files.length === 0) return;
+  const face = ["inside", "outside"].includes(pendingPhotoFace) ? pendingPhotoFace : "inside";
+  wall.faces = normalizeWallFaces(wall.faces, wall.photos);
   setSyncState("上传中");
   for (const file of files) {
     const compressed = await compressImage(file);
     const body = new FormData();
     body.append("file", compressed);
     const photo = await requestJson("/api/photos", { method: "POST", body });
-    wall.photos.push(photo);
+    wall.faces[face].photos.push(photo);
   }
+  wall.photos = wall.faces.inside.photos;
   pendingPhotoWallId = null;
+  pendingPhotoFace = "inside";
   scheduleSave();
   render();
 }
@@ -2321,6 +2513,7 @@ function handlePlanPointerDown(event) {
     const wallIndexValue = Number(openingMarker.dataset.planWallIndex);
     if (!room || !wall || !opening || !Number.isInteger(wallIndexValue)) return true;
     selectWall(wall.id);
+    mobileQuickOpen = true;
     planDrag = {
       type: "opening",
       pointerId: event.pointerId,
@@ -2337,6 +2530,7 @@ function handlePlanPointerDown(event) {
     requestModelRender();
   } else if (wallLine) {
     selectWall(wallLine.dataset.planWallId);
+    mobileQuickOpen = true;
     planDrag = null;
     renderPlanOnly();
     renderModelPropertiesOnly();
@@ -2399,8 +2593,11 @@ function handlePlanPointerMove(event) {
   }
   if (planDrag.type === "move") {
     const primaryStart = planDrag.startLayouts?.[planDrag.roomId] || planDrag.startLayout;
-    let deltaX = snapValue(Math.max(0, primaryStart.x + point.x - planDrag.startPoint.x)) - primaryStart.x;
-    let deltaY = snapValue(Math.max(0, primaryStart.y + point.y - planDrag.startPoint.y)) - primaryStart.y;
+    const rawDeltaX = Math.max(0, primaryStart.x + point.x - planDrag.startPoint.x) - primaryStart.x;
+    const rawDeltaY = Math.max(0, primaryStart.y + point.y - planDrag.startPoint.y) - primaryStart.y;
+    const edgeSnap = snapMoveDeltaToRoomEdges(planDrag.startLayouts || { [planDrag.roomId]: primaryStart }, planDrag.roomIds || [planDrag.roomId], rawDeltaX, rawDeltaY);
+    let deltaX = edgeSnap.snappedX ? edgeSnap.x : snapValue(primaryStart.x + rawDeltaX) - primaryStart.x;
+    let deltaY = edgeSnap.snappedY ? edgeSnap.y : snapValue(primaryStart.y + rawDeltaY) - primaryStart.y;
     const constrained = constrainGroupDelta(planDrag.startLayouts || { [planDrag.roomId]: primaryStart }, deltaX, deltaY);
     deltaX = constrained.x;
     deltaY = constrained.y;
@@ -2794,32 +2991,57 @@ function addRoomModel(group, room, centerX, centerY) {
   group.add(floor);
 
   const wallData = [
-    { index: 0, length: width, px: x + width / 2, pz: z, rotY: 0, reverseOpeningOffset: false },
-    { index: 1, length: depth, px: x + width, pz: z + depth / 2, rotY: Math.PI / 2, reverseOpeningOffset: true },
-    { index: 2, length: width, px: x + width / 2, pz: z + depth, rotY: Math.PI, reverseOpeningOffset: true },
-    { index: 3, length: depth, px: x, pz: z + depth / 2, rotY: -Math.PI / 2, reverseOpeningOffset: false },
+    { index: 0, length: width, px: x + width / 2, pz: z, rotY: 0, reverseOpeningOffset: false, insideZ: 0.006 },
+    { index: 1, length: depth, px: x + width, pz: z + depth / 2, rotY: Math.PI / 2, reverseOpeningOffset: true, insideZ: -0.006 },
+    { index: 2, length: width, px: x + width / 2, pz: z + depth, rotY: Math.PI, reverseOpeningOffset: true, insideZ: 0.006 },
+    { index: 3, length: depth, px: x, pz: z + depth / 2, rotY: -Math.PI / 2, reverseOpeningOffset: false, insideZ: -0.006 },
   ];
 
   wallData.forEach((data) => {
     const wall = room.walls[data.index];
     const height = numeric(wall.height) || 2.8;
-    const material = wallMaterial(wall, data.index);
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(data.length, height), material);
-    mesh.position.set(data.px, height / 2, data.pz);
-    mesh.rotation.y = data.rotY;
-    mesh.userData.wallId = wall.id;
-    group.add(mesh);
+    const geometry = new THREE.PlaneGeometry(data.length, height);
+    const panelLengths = effectiveWallPanelLength(wall, room, data.index);
+    const wallGroup = new THREE.Group();
+    wallGroup.position.set(data.px, height / 2, data.pz);
+    wallGroup.rotation.y = data.rotY;
+    [
+      { face: "inside", z: data.insideZ },
+      { face: "outside", z: -data.insideZ },
+    ].forEach((side) => {
+      const mesh = new THREE.Mesh(geometry, wallMaterial(wall, data.index, side.face));
+      mesh.position.z = side.z;
+      mesh.rotation.y = side.z < 0 ? Math.PI : 0;
+      mesh.userData.wallId = wall.id;
+      wallGroup.add(mesh);
+      const facePanelActive = side.face === "inside" ? panelLengths.insideLength > 0 : panelLengths.outsideLength > 0;
+      if (facePanelActive) {
+        const panelEdge = new THREE.LineSegments(
+          new THREE.EdgesGeometry(geometry),
+          new THREE.LineBasicMaterial({
+            color: 0x8b5a2b,
+            transparent: true,
+            opacity: 0.95,
+            depthWrite: false,
+            depthTest: true,
+          }),
+        );
+        panelEdge.position.z = side.z * 1.8;
+        panelEdge.rotation.copy(mesh.rotation);
+        panelEdge.renderOrder = 8;
+        wallGroup.add(panelEdge);
+      }
+    });
 
     const edge = new THREE.LineSegments(
-      new THREE.EdgesGeometry(mesh.geometry),
+      new THREE.EdgesGeometry(geometry),
       new THREE.LineBasicMaterial({
         color: wall.id === selectedWallId ? 0xe06d2f : 0x596761,
         linewidth: 1,
       }),
     );
-    edge.position.copy(mesh.position);
-    edge.rotation.copy(mesh.rotation);
-    group.add(edge);
+    wallGroup.add(edge);
+    group.add(wallGroup);
 
     addOpeningMarkers3D(group, wall, data, height);
   });
@@ -2838,23 +3060,35 @@ function addOpeningMarkers3D(group, wall, data, wallHeight) {
     markerGroup.position.set(data.px, wallHeight / 2, data.pz);
     markerGroup.rotation.y = data.rotY;
 
-    const mesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(openingWidth, openingHeight),
-      openingMarkerMaterial(opening),
-    );
-    mesh.position.set(-data.length / 2 + localOffset + openingWidth / 2, sill + openingHeight / 2 - wallHeight / 2, 0.018);
-    markerGroup.add(mesh);
+    const geometry = new THREE.PlaneGeometry(openingWidth, openingHeight);
+    const material = openingMarkerMaterial(opening);
+    const edgeGeometry = new THREE.EdgesGeometry(geometry);
+    const edgeMaterial = new THREE.LineBasicMaterial({
+      color: isOpeningNoPanel(opening) ? 0x17201c : 0x8a9692,
+      transparent: true,
+      opacity: isOpeningNoPanel(opening) ? 0.9 : 0.36,
+      depthWrite: false,
+      depthTest: true,
+    });
+    const markerX = -data.length / 2 + localOffset + openingWidth / 2;
+    const markerY = sill + openingHeight / 2 - wallHeight / 2;
 
-    const edge = new THREE.LineSegments(
-      new THREE.EdgesGeometry(mesh.geometry),
-      new THREE.LineBasicMaterial({
-        color: isOpeningNoPanel(opening) ? 0x17201c : 0x8a9692,
-        transparent: true,
-        opacity: isOpeningNoPanel(opening) ? 0.9 : 0.36,
-      }),
-    );
-    edge.position.copy(mesh.position);
-    markerGroup.add(edge);
+    [
+      { z: 0.018, rotationY: 0 },
+      { z: -0.018, rotationY: Math.PI },
+    ].forEach((side) => {
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.position.set(markerX, markerY, side.z);
+      mesh.rotation.y = side.rotationY;
+      mesh.renderOrder = 20;
+      markerGroup.add(mesh);
+
+      const edge = new THREE.LineSegments(edgeGeometry, edgeMaterial);
+      edge.position.copy(mesh.position);
+      edge.rotation.copy(mesh.rotation);
+      edge.renderOrder = 21;
+      markerGroup.add(edge);
+    });
     group.add(markerGroup);
   });
 }
@@ -2875,6 +3109,10 @@ function openingMarkerMaterial(opening) {
     metalness: 0,
     side: THREE.DoubleSide,
     depthWrite: false,
+    depthTest: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -8,
+    polygonOffsetUnits: -8,
   };
   if (opening.templateImage) {
     materialConfig.map = getTexture(opening.templateImage);
@@ -2883,8 +3121,8 @@ function openingMarkerMaterial(opening) {
   return new THREE.MeshStandardMaterial(materialConfig);
 }
 
-function wallMaterial(wall, index) {
-  const photo = wall.photos?.[0];
+function wallMaterial(wall, index, faceKey = "inside") {
+  const photo = firstWallFacePhoto(wall, faceKey);
   if (photo?.url) {
     const texture = getTexture(photo.url);
     return new THREE.MeshStandardMaterial({
@@ -2898,8 +3136,9 @@ function wallMaterial(wall, index) {
     });
   }
   const colors = [0xdfe8e5, 0xe8e2d7, 0xdfe6f3, 0xeadfe2];
+  const outsideColors = [0xcfd9d6, 0xd8d1c5, 0xd2dae8, 0xdbcfd3];
   return new THREE.MeshStandardMaterial({
-    color: colors[index % colors.length],
+    color: (faceKey === "outside" ? outsideColors : colors)[index % colors.length],
     roughness: 0.82,
     metalness: 0,
     side: THREE.DoubleSide,
@@ -3058,7 +3297,13 @@ appEl.addEventListener("click", (event) => {
     activePage = button.dataset.page || "model";
     window.localStorage.setItem("woodPanelActivePage", activePage);
     drawMode = false;
+    mobileQuickOpen = false;
     render();
+  }
+  if (action === "mobile-quick-close") {
+    mobileQuickOpen = false;
+    renderMobileQuickOnly();
+    return;
   }
   if (action === "add-room") addRoom();
   if (action === "layout-add-room") addLayoutRoom();
@@ -3092,6 +3337,7 @@ appEl.addEventListener("click", (event) => {
     state.activeRoomId = button.dataset.roomId;
     activeBuilding().activeRoomId = state.activeRoomId;
     selectedRoomId = button.dataset.roomId;
+    mobileQuickOpen = false;
     ensureSelection();
     scheduleSave();
     render();
@@ -3117,12 +3363,14 @@ appEl.addEventListener("click", (event) => {
   }
   if (action === "add-opening") addOpening(button.dataset.wallId, button.dataset.type);
   if (action === "delete-opening") deleteOpening(button.dataset.wallId, button.dataset.openingId);
+  if (action === "split-merged-wall") splitMergedWall(button.dataset.wallId);
   if (action === "choose-photo") {
     pendingPhotoWallId = button.dataset.wallId;
+    pendingPhotoFace = button.dataset.wallFace || "inside";
     photoInput.value = "";
     photoInput.click();
   }
-  if (action === "delete-photo") deletePhoto(button.dataset.wallId, button.dataset.photoId);
+  if (action === "delete-photo") deletePhoto(button.dataset.wallId, button.dataset.photoId, button.dataset.wallFace);
   if (action === "export-json") exportJson();
   if (action === "export-csv") exportCsv();
   if (action === "import-json") importInput.click();
