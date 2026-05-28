@@ -168,7 +168,7 @@ label {
 
 .actions {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
   gap: 8px;
 }
 
@@ -925,6 +925,93 @@ label {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+}
+
+.wall-area-panel {
+  display: grid;
+  gap: 10px;
+}
+
+.wall-area-head {
+  align-items: end;
+}
+
+.wall-area-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+  justify-content: flex-end;
+}
+
+.wall-area-actions label {
+  width: 160px;
+}
+
+.wall-area-actions button {
+  min-width: 108px;
+}
+
+.wall-area-table {
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.wall-area-total {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid rgba(139, 90, 43, 0.32);
+  border-radius: 8px;
+  background: #fff8ef;
+}
+
+.wall-area-total strong,
+.wall-area-total span {
+  overflow-wrap: anywhere;
+}
+
+.wall-area-total span {
+  color: #6d4320;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.wall-area-subtitle {
+  margin: 4px 0 -2px;
+  font-size: 14px;
+}
+
+.wall-area-table table {
+  width: 100%;
+  min-width: 860px;
+  border-collapse: collapse;
+  background: #fff;
+  font-size: 13px;
+}
+
+.wall-area-table.compact table {
+  min-width: 760px;
+}
+
+.wall-area-table th,
+.wall-area-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.wall-area-table th {
+  background: #f3f6f5;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.wall-area-table tr:last-child td {
+  border-bottom: 0;
 }
 
 .building-panel {

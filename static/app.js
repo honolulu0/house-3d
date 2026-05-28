@@ -769,18 +769,27 @@ function calcRoom(room) {
   );
 }
 
+function addAreaTotals(total, value) {
+  total.gross += value.gross;
+  total.deduction += value.deduction;
+  total.net += value.net;
+  total.purchase += value.purchase;
+  total.boards += value.boards;
+  return total;
+}
+
+function emptyAreaTotals() {
+  return { gross: 0, deduction: 0, net: 0, purchase: 0, boards: 0 };
+}
+
+function calcBuilding(building) {
+  return building.rooms.reduce((total, room) => addAreaTotals(total, calcRoom(room)), emptyAreaTotals());
+}
+
 function calcProject() {
   return allRooms().reduce(
-    (total, room) => {
-        const value = calcRoom(room.room);
-      total.gross += value.gross;
-      total.deduction += value.deduction;
-      total.net += value.net;
-      total.purchase += value.purchase;
-      total.boards += value.boards;
-      return total;
-    },
-    { gross: 0, deduction: 0, net: 0, purchase: 0, boards: 0 },
+    (total, { room }) => addAreaTotals(total, calcRoom(room)),
+    emptyAreaTotals(),
   );
 }
 
@@ -894,12 +903,13 @@ function headerHtml() {
                 <button class="primary" data-action="add-building">新增房子</button>
                 <button class="primary" data-action="layout-add-room">新增房间</button>
                 <button class="${drawMode ? "active" : ""}" data-action="layout-toggle-draw">绘制</button>
+                <button class="blue" data-action="export-excel">Excel</button>
                 <button data-action="export-json">备份</button>
                 <button data-action="import-json">导入</button>
               `
               : `
                 <button class="primary" data-action="add-room">新增</button>
-                <button class="blue" data-action="export-csv">表格</button>
+                <button class="blue" data-action="export-excel">Excel</button>
                 <button data-action="export-json">备份</button>
                 <button data-action="import-json">导入</button>
               `
@@ -1361,6 +1371,146 @@ function wallFaceTexturesHtml(wall) {
   `;
 }
 
+function wallAreaSummaryHtml() {
+  return `
+    <section class="wall-area-panel panel section">
+      <div class="section-title wall-area-head">
+        <h2>墙壁面积汇总</h2>
+        <div class="wall-area-actions">
+          <label>计算高度(m)
+            <input data-project-field="panelHeight" inputmode="decimal" value="${html(state.panelHeight)}" />
+          </label>
+          <button class="blue" data-action="export-excel">导出Excel</button>
+        </div>
+      </div>
+      <div data-wall-area-summary>
+        ${wallAreaSummaryRowsHtml()}
+      </div>
+    </section>
+  `;
+}
+
+function wallAreaSummaryRowsHtml() {
+  const project = calcProject();
+  const rooms = allRooms();
+  const buildingRows = state.buildings.map((building) => {
+    const value = calcBuilding(building);
+    return `
+      <tr>
+        <td>${html(building.name)}</td>
+        <td>${building.rooms.length}</td>
+        <td>${formatNumber(value.gross)}</td>
+        <td>${formatNumber(value.deduction)}</td>
+        <td><strong>${formatNumber(value.net)}</strong></td>
+        <td>${formatNumber(value.purchase)}</td>
+        <td>${value.boards}</td>
+      </tr>
+    `;
+  });
+  const roomRows = rooms.map(({ building, room }) => {
+    const value = calcRoom(room);
+    return `
+      <tr>
+        <td>${html(building.name)}</td>
+        <td>${html(room.name)}</td>
+        <td>${room.walls.length}</td>
+        <td>${formatNumber(value.gross)}</td>
+        <td>${formatNumber(value.deduction)}</td>
+        <td><strong>${formatNumber(value.net)}</strong></td>
+        <td>${formatNumber(value.purchase)}</td>
+        <td>${value.boards}</td>
+      </tr>
+    `;
+  });
+  const rows = rooms.flatMap(({ building, room }) =>
+    room.walls.map((wall, index) => {
+      const value = calcWall(wall, room);
+      return `
+        <tr>
+          <td>${html(building.name)}</td>
+          <td>${html(room.name)}</td>
+          <td>${sideLabel[wallSides[index]] || index + 1}｜${html(wall.name)}</td>
+          <td>${formatNumber(wallLengthForRoom(room, wall))}</td>
+          <td>${formatNumber(value.insideFinalLength)}</td>
+          <td>${formatNumber(value.outsideFinalLength)}</td>
+          <td>${formatNumber(value.gross)}</td>
+          <td>${formatNumber(value.deduction)}</td>
+          <td><strong>${formatNumber(value.net)}</strong></td>
+          <td>${formatNumber(value.purchase)}</td>
+          <td>${value.boards}</td>
+        </tr>
+      `;
+    }),
+  );
+  return `
+    <div class="wall-area-total">
+      <strong>全部房子</strong>
+      <span>${state.buildings.length}栋 / ${rooms.length}间</span>
+      <span>毛面积 ${formatNumber(project.gross)}㎡</span>
+      <span>扣除 ${formatNumber(project.deduction)}㎡</span>
+      <span>净面积 ${formatNumber(project.net)}㎡</span>
+      <span>采购 ${formatNumber(project.purchase)}㎡</span>
+      <span>木板 ${project.boards}块</span>
+    </div>
+    <h3 class="wall-area-subtitle">房子汇总</h3>
+    <div class="wall-area-table compact">
+      <table>
+        <thead>
+          <tr>
+            <th>房子</th>
+            <th>房间数</th>
+            <th>毛面积㎡</th>
+            <th>扣除㎡</th>
+            <th>净面积㎡</th>
+            <th>采购㎡</th>
+            <th>木板块</th>
+          </tr>
+        </thead>
+        <tbody>${buildingRows.join("")}</tbody>
+      </table>
+    </div>
+    <h3 class="wall-area-subtitle">房间汇总</h3>
+    <div class="wall-area-table compact">
+      <table>
+        <thead>
+          <tr>
+            <th>房子</th>
+            <th>房间</th>
+            <th>墙面数</th>
+            <th>毛面积㎡</th>
+            <th>扣除㎡</th>
+            <th>净面积㎡</th>
+            <th>采购㎡</th>
+            <th>木板块</th>
+          </tr>
+        </thead>
+        <tbody>${roomRows.join("")}</tbody>
+      </table>
+    </div>
+    <h3 class="wall-area-subtitle">墙面明细</h3>
+    <div class="wall-area-table">
+      <table>
+        <thead>
+          <tr>
+            <th>房子</th>
+            <th>房间</th>
+            <th>墙面</th>
+            <th>墙长m</th>
+            <th>内最终m</th>
+            <th>外最终m</th>
+            <th>毛面积㎡</th>
+            <th>扣除㎡</th>
+            <th>净面积㎡</th>
+            <th>采购㎡</th>
+            <th>木板块</th>
+          </tr>
+        </thead>
+        <tbody>${rows.join("")}</tbody>
+      </table>
+    </div>
+  `;
+}
+
 function modelPageHtml() {
   const building = activeBuilding();
   const room = selectedRoom();
@@ -1434,6 +1584,8 @@ function modelPageHtml() {
       <section class="mobile-quick-entry${mobileQuickOpen ? " open" : ""}" data-mobile-quick>
         ${mobileQuickOpen ? mobileQuickHtml(room, wall) : ""}
       </section>
+
+      ${wallAreaSummaryHtml()}
 
       <section class="model-view-band">
         <div class="model-view-head">
@@ -2037,6 +2189,11 @@ function renderMobileQuickOnly(room = selectedRoom(), wall = selectedWall()) {
   quick.innerHTML = mobileQuickOpen ? mobileQuickHtml(room, wall) : "";
 }
 
+function renderWallAreaSummaryOnly() {
+  const target = document.querySelector("[data-wall-area-summary]");
+  if (target) target.innerHTML = wallAreaSummaryRowsHtml();
+}
+
 function refreshModelFieldsOnly() {
   const room = selectedRoom();
   const wall = selectedWall();
@@ -2087,6 +2244,7 @@ function refreshMetrics() {
     setWallMetric(wall.id, "deduction", `${formatNumber(value.deduction)}㎡`);
     setWallMetric(wall.id, "boards", `${value.boards}块`);
   });
+  renderWallAreaSummaryOnly();
 }
 
 function setMetric(key, value) {
@@ -2416,18 +2574,294 @@ function exportCsv() {
   download(`${state.projectName || "wood-panel"}-用量表.csv`, `\ufeff${csv}`, "text/csv;charset=utf-8");
 }
 
+function exportExcel() {
+  const sheets = areaSummaryWorkbookSheets();
+  const blob = createXlsxWorkbook(sheets);
+  downloadBlob(`${safeFilename(state.projectName || "wood-panel")}-墙壁面积汇总.xlsx`, blob);
+}
+
+function areaSummaryWorkbookSheets() {
+  const project = calcProject();
+  const rooms = allRooms();
+  const buildingRows = state.buildings.map((building) => {
+    const value = calcBuilding(building);
+    return [
+      building.name,
+      building.rooms.length,
+      roundNumber(value.gross),
+      roundNumber(value.deduction),
+      roundNumber(value.net),
+      roundNumber(value.purchase),
+      value.boards,
+    ];
+  });
+  const roomRows = rooms.map(({ building, room }) => {
+    const value = calcRoom(room);
+    return [
+      building.name,
+      room.name,
+      room.walls.length,
+      roundNumber(value.gross),
+      roundNumber(value.deduction),
+      roundNumber(value.net),
+      roundNumber(value.purchase),
+      value.boards,
+    ];
+  });
+  const wallRows = rooms.flatMap(({ building, room }) =>
+    room.walls.map((wall, index) => {
+      const value = calcWall(wall, room);
+      const wallName = `${sideLabel[wallSides[index]] || index + 1}｜${wall.name}`;
+      const wallRole = `${wallFaceRoleLabel[value.oppositeRole]} / 内${wallFaceNoPanel(wall, "inside", value.oppositeRole) ? "不铺" : `铺${formatNumber(value.insideAvailableLength)}m 最终${formatNumber(value.insideFinalLength)}m`} / 外${wallFaceNoPanel(wall, "outside", value.oppositeRole) ? "不铺" : `铺${formatNumber(value.outsideAvailableLength)}m 最终${formatNumber(value.outsideFinalLength)}m`}`;
+      return [
+        building.name,
+        room.name,
+        wallName,
+        roundNumber(wallLengthForRoom(room, wall)),
+        roundNumber(value.insideFinalLength),
+        roundNumber(value.outsideFinalLength),
+        roundNumber(value.gross),
+        roundNumber(value.deduction),
+        roundNumber(value.net),
+        roundNumber(value.purchase),
+        value.boards,
+        wallRole,
+        roundNumber(value.mergeLength),
+        wall.openings.map(openingExportText).join("；"),
+        wall.notes || room.notes || building.notes || "",
+      ];
+    }),
+  );
+
+  return [
+    {
+      name: "全部汇总",
+      rows: [
+        ["项目", state.projectName || "木墙板量房与布局建模"],
+        ["计算高度(m)", roundNumber(numeric(state.panelHeight))],
+        ["损耗(%)", roundNumber(numeric(state.wastePercent))],
+        [],
+        ["范围", "房子数", "房间数", "毛面积㎡", "扣除㎡", "净面积㎡", "采购㎡", "木板块"],
+        ["全部房子", state.buildings.length, rooms.length, roundNumber(project.gross), roundNumber(project.deduction), roundNumber(project.net), roundNumber(project.purchase), project.boards],
+      ],
+    },
+    {
+      name: "房子汇总",
+      rows: [["房子", "房间数", "毛面积㎡", "扣除㎡", "净面积㎡", "采购㎡", "木板块"], ...buildingRows],
+    },
+    {
+      name: "房间汇总",
+      rows: [["房子", "房间", "墙面数", "毛面积㎡", "扣除㎡", "净面积㎡", "采购㎡", "木板块"], ...roomRows],
+    },
+    {
+      name: "墙面明细",
+      rows: [["房子", "房间", "墙面", "墙长m", "内最终m", "外最终m", "毛面积㎡", "扣除㎡", "净面积㎡", "采购㎡", "木板块", "墙体类型", "合并长度m", "门窗", "备注"], ...wallRows],
+    },
+  ];
+}
+
+function roundNumber(value, digits = 2) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Number(number.toFixed(digits)) : 0;
+}
+
 function csvCell(value) {
   return `"${String(value ?? "").replaceAll('"', '""')}"`;
 }
 
 function download(filename, content, type) {
-  const blob = new Blob([content], { type });
+  downloadBlob(filename, new Blob([content], { type }));
+}
+
+function downloadBlob(filename, blob) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
+  link.style.display = "none";
+  document.body.appendChild(link);
   link.click();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => {
+    link.remove();
+    URL.revokeObjectURL(url);
+  }, 0);
+}
+
+function safeFilename(value) {
+  return String(value || "wood-panel").replace(/[\\/:*?"<>|]+/g, "-").trim() || "wood-panel";
+}
+
+function createXlsxWorkbook(sheets) {
+  const files = {
+    "[Content_Types].xml": xlsxContentTypesXml(sheets),
+    "_rels/.rels": xlsxRootRelsXml(),
+    "xl/workbook.xml": xlsxWorkbookXml(sheets),
+    "xl/_rels/workbook.xml.rels": xlsxWorkbookRelsXml(sheets),
+  };
+  sheets.forEach((sheet, index) => {
+    files[`xl/worksheets/sheet${index + 1}.xml`] = xlsxWorksheetXml(sheet.rows);
+  });
+  return createZipBlob(files, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+}
+
+function xlsxContentTypesXml(sheets) {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  ${sheets.map((_, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}
+</Types>`;
+}
+
+function xlsxRootRelsXml() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+}
+
+function xlsxWorkbookXml(sheets) {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    ${sheets.map((sheet, index) => `<sheet name="${xmlEscape(xlsxSheetName(sheet.name, index))}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join("")}
+  </sheets>
+</workbook>`;
+}
+
+function xlsxWorkbookRelsXml(sheets) {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  ${sheets.map((_, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join("")}
+</Relationships>`;
+}
+
+function xlsxWorksheetXml(rows) {
+  const rowXml = rows
+    .map((row, rowIndex) => `<row r="${rowIndex + 1}">${row.map((cell, columnIndex) => xlsxCellXml(cell, rowIndex + 1, columnIndex + 1)).join("")}</row>`)
+    .join("");
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>${rowXml}</sheetData>
+</worksheet>`;
+}
+
+function xlsxCellXml(value, rowIndex, columnIndex) {
+  const reference = `${xlsxColumnName(columnIndex)}${rowIndex}`;
+  if (value === null || value === undefined || value === "") {
+    return `<c r="${reference}"/>`;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return `<c r="${reference}"><v>${value}</v></c>`;
+  }
+  return `<c r="${reference}" t="inlineStr"><is><t>${xmlEscape(value)}</t></is></c>`;
+}
+
+function xlsxColumnName(index) {
+  let name = "";
+  let current = index;
+  while (current > 0) {
+    const remainder = (current - 1) % 26;
+    name = String.fromCharCode(65 + remainder) + name;
+    current = Math.floor((current - 1) / 26);
+  }
+  return name;
+}
+
+function xlsxSheetName(name, index) {
+  const cleaned = String(name || `Sheet${index + 1}`).replace(/[\[\]:*?/\\]/g, " ").trim() || `Sheet${index + 1}`;
+  return cleaned.slice(0, 31);
+}
+
+function xmlEscape(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
+}
+
+function createZipBlob(files, type) {
+  const encoder = new TextEncoder();
+  const parts = [];
+  const centralParts = [];
+  let offset = 0;
+  Object.entries(files).forEach(([name, content]) => {
+    const nameBytes = encoder.encode(name);
+    const data = content instanceof Uint8Array ? content : encoder.encode(content);
+    const checksum = crc32(data);
+    const localHeader = zipLocalHeader(nameBytes, data.length, checksum);
+    parts.push(localHeader, data);
+    centralParts.push(zipCentralHeader(nameBytes, data.length, checksum, offset));
+    offset += localHeader.length + data.length;
+  });
+  const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0);
+  const end = zipEndRecord(centralParts.length, centralSize, offset);
+  return new Blob([...parts, ...centralParts, end], { type });
+}
+
+function zipLocalHeader(nameBytes, dataLength, checksum) {
+  const header = new Uint8Array(30 + nameBytes.length);
+  const view = new DataView(header.buffer);
+  view.setUint32(0, 0x04034b50, true);
+  view.setUint16(4, 20, true);
+  view.setUint16(6, 0x0800, true);
+  view.setUint16(8, 0, true);
+  view.setUint32(14, checksum, true);
+  view.setUint32(18, dataLength, true);
+  view.setUint32(22, dataLength, true);
+  view.setUint16(26, nameBytes.length, true);
+  header.set(nameBytes, 30);
+  return header;
+}
+
+function zipCentralHeader(nameBytes, dataLength, checksum, offset) {
+  const header = new Uint8Array(46 + nameBytes.length);
+  const view = new DataView(header.buffer);
+  view.setUint32(0, 0x02014b50, true);
+  view.setUint16(4, 20, true);
+  view.setUint16(6, 20, true);
+  view.setUint16(8, 0x0800, true);
+  view.setUint16(10, 0, true);
+  view.setUint32(16, checksum, true);
+  view.setUint32(20, dataLength, true);
+  view.setUint32(24, dataLength, true);
+  view.setUint16(28, nameBytes.length, true);
+  view.setUint32(42, offset, true);
+  header.set(nameBytes, 46);
+  return header;
+}
+
+function zipEndRecord(entryCount, centralSize, centralOffset) {
+  const record = new Uint8Array(22);
+  const view = new DataView(record.buffer);
+  view.setUint32(0, 0x06054b50, true);
+  view.setUint16(8, entryCount, true);
+  view.setUint16(10, entryCount, true);
+  view.setUint32(12, centralSize, true);
+  view.setUint32(16, centralOffset, true);
+  return record;
+}
+
+let crcTable = null;
+
+function crc32(bytes) {
+  if (!crcTable) {
+    crcTable = Array.from({ length: 256 }, (_, index) => {
+      let value = index;
+      for (let bit = 0; bit < 8; bit += 1) {
+        value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+      }
+      return value >>> 0;
+    });
+  }
+  let crc = 0xffffffff;
+  bytes.forEach((byte) => {
+    crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  });
+  return (crc ^ 0xffffffff) >>> 0;
 }
 
 async function importJson(file) {
@@ -3384,6 +3818,7 @@ appEl.addEventListener("click", (event) => {
   }
   if (action === "delete-photo") deletePhoto(button.dataset.wallId, button.dataset.photoId, button.dataset.wallFace);
   if (action === "export-json") exportJson();
+  if (action === "export-excel") exportExcel();
   if (action === "export-csv") exportCsv();
   if (action === "import-json") importInput.click();
 });
@@ -3454,6 +3889,10 @@ appEl.addEventListener("input", (event) => {
     if (input.dataset.projectField === "projectName") {
       const title = document.querySelector("[data-project-title]");
       if (title) title.textContent = input.value || "木墙板量房与布局建模";
+    }
+    if (input.dataset.projectField === "panelHeight") {
+      refreshMetrics();
+      renderWallAreaSummaryOnly();
     }
   }
 
@@ -3559,9 +3998,7 @@ appEl.addEventListener("input", (event) => {
     }
   }
 
-  if (activePage === "record") {
-    refreshMetrics();
-  }
+  refreshMetrics();
   scheduleSave();
 });
 
