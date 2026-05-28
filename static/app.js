@@ -1096,8 +1096,11 @@ function centerPlanScroll() {
 }
 
 function planLayerHtml() {
+  const orderedRooms = state.rooms.filter((room) => room.id !== selectedRoomId);
+  const active = state.rooms.find((room) => room.id === selectedRoomId);
+  if (active) orderedRooms.push(active);
   return `
-    ${state.rooms.map(planRoomHtml).join("")}
+    ${orderedRooms.map(planRoomHtml).join("")}
     ${drawPreviewHtml()}
   `;
 }
@@ -1141,6 +1144,19 @@ function linkedRoomIds(startRoomId) {
     });
   }
   return [...visited];
+}
+
+function snapshotRoomLayouts() {
+  return Object.fromEntries(state.rooms.map((room) => [room.id, { ...room.layout }]));
+}
+
+function roomEdgesFromLayout(layout) {
+  return {
+    left: layout.x,
+    right: layout.x + layout.width,
+    top: layout.y,
+    bottom: layout.y + layout.depth,
+  };
 }
 
 function planRoomHtml(room) {
@@ -1615,6 +1631,7 @@ function handlePlanPointerDown(event) {
       corner: resizeHandle.dataset.resizeCorner,
       startPoint: point,
       startLayout: { ...room.layout },
+      startLayouts: snapshotRoomLayouts(),
       roomId: room.id,
     };
   } else if (wallLine) {
@@ -1694,6 +1711,15 @@ function handlePlanPointerMove(event) {
         ...next,
       };
       clampLayout(room);
+      const propagated = resizePropagationDeltas(planDrag.startLayouts || { [room.id]: planDrag.startLayout }, room.id, room.layout);
+      Object.entries(propagated).forEach(([roomId, delta]) => {
+        const targetRoom = state.rooms.find((item) => item.id === roomId);
+        const startLayout = planDrag.startLayouts?.[roomId];
+        if (!targetRoom || !startLayout) return;
+        targetRoom.layout.x = startLayout.x + (delta.x || 0);
+        targetRoom.layout.y = startLayout.y + (delta.y || 0);
+        clampLayout(targetRoom);
+      });
       renderPlanOnly();
       refreshModelFieldsOnly();
       requestModelRender();
@@ -1750,6 +1776,70 @@ function resizeLayout(start, corner, dx, dy) {
     width: snapValue(width),
     depth: snapValue(depth),
   };
+}
+
+function resizePropagationDeltas(startLayouts, roomId, nextLayout, tolerance = 0.08) {
+  if (!sharedWallLink) return {};
+  const base = startLayouts[roomId];
+  if (!base) return {};
+  const before = roomEdgesFromLayout(base);
+  const after = roomEdgesFromLayout(nextLayout);
+  const edges = [
+    { side: "left", axis: "x", delta: after.left - before.left },
+    { side: "right", axis: "x", delta: after.right - before.right },
+    { side: "top", axis: "y", delta: after.top - before.top },
+    { side: "bottom", axis: "y", delta: after.bottom - before.bottom },
+  ].filter((edge) => Math.abs(edge.delta) > 0.0001);
+  if (!edges.length) return {};
+
+  const deltas = {};
+  const queue = edges.map((edge) => ({ sourceId: roomId, ...edge }));
+  const seen = new Set();
+
+  while (queue.length) {
+    const edge = queue.shift();
+    const key = `${edge.sourceId}:${edge.side}:${edge.delta}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const sourceLayout = startLayouts[edge.sourceId];
+    if (!sourceLayout) continue;
+    const sourceEdges = roomEdgesFromLayout(sourceLayout);
+
+    state.rooms.forEach((room) => {
+      if (room.id === edge.sourceId || room.id === roomId) return;
+      const targetLayout = startLayouts[room.id];
+      if (!targetLayout) return;
+      const targetEdges = roomEdgesFromLayout(targetLayout);
+      if (!isAttachedOnResizeEdge(sourceEdges, targetEdges, edge, tolerance)) return;
+
+      const currentDelta = deltas[room.id] || { x: 0, y: 0 };
+      const nextDelta = { ...currentDelta, [edge.axis]: edge.delta };
+      const changed = Math.abs(nextDelta.x - currentDelta.x) > 0.0001 || Math.abs(nextDelta.y - currentDelta.y) > 0.0001;
+      deltas[room.id] = nextDelta;
+      if (changed) {
+        queue.push({ sourceId: room.id, side: edge.side, axis: edge.axis, delta: edge.delta });
+      }
+    });
+  }
+
+  return deltas;
+}
+
+function isAttachedOnResizeEdge(sourceEdges, targetEdges, edge, tolerance) {
+  if (edge.side === "right") {
+    return Math.abs(sourceEdges.right - targetEdges.left) <= tolerance && overlapLength(sourceEdges.top, sourceEdges.bottom, targetEdges.top, targetEdges.bottom) > tolerance;
+  }
+  if (edge.side === "left") {
+    return Math.abs(sourceEdges.left - targetEdges.right) <= tolerance && overlapLength(sourceEdges.top, sourceEdges.bottom, targetEdges.top, targetEdges.bottom) > tolerance;
+  }
+  if (edge.side === "bottom") {
+    return Math.abs(sourceEdges.bottom - targetEdges.top) <= tolerance && overlapLength(sourceEdges.left, sourceEdges.right, targetEdges.left, targetEdges.right) > tolerance;
+  }
+  if (edge.side === "top") {
+    return Math.abs(sourceEdges.top - targetEdges.bottom) <= tolerance && overlapLength(sourceEdges.left, sourceEdges.right, targetEdges.left, targetEdges.right) > tolerance;
+  }
+  return false;
 }
 
 function constrainGroupDelta(startLayouts, deltaX, deltaY) {
