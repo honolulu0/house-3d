@@ -194,6 +194,70 @@ label {
   accent-color: var(--accent);
 }
 
+.check-control {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--ink);
+}
+
+.check-control input {
+  width: 18px;
+  min-height: 18px;
+  accent-color: var(--accent);
+}
+
+.wall-face-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f8faf9;
+}
+
+.wall-face-controls .check-control {
+  min-height: 44px;
+  padding: 8px;
+  border: 1px solid rgba(198, 207, 203, 0.72);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.wall-face-controls input:disabled {
+  background: #f3f6f5;
+  color: var(--muted);
+  opacity: 1;
+}
+
+.wall-face-length {
+  display: grid;
+  gap: 4px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid rgba(198, 207, 203, 0.72);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.wall-face-length input {
+  min-height: 36px;
+  padding: 0 9px;
+  font-size: 14px;
+}
+
+.wall-face-controls.compact {
+  grid-template-columns: 1fr;
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
 .layout {
   display: grid;
   gap: 12px;
@@ -515,9 +579,46 @@ label {
   align-items: end;
 }
 
+.opening-template {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.opening-template img {
+  width: 64px;
+  height: 64px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  object-fit: cover;
+}
+
 .opening-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.opening-arch-fields,
+.quick-arch-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-soft);
+}
+
+.opening-check {
+  justify-self: start;
+}
+
+.quick-opening-fields {
+  display: grid;
   gap: 8px;
 }
 
@@ -675,6 +776,35 @@ label {
 .plan-wall-line.selected {
   stroke: #e06d2f;
   stroke-width: 13;
+}
+
+.plan-opening {
+  cursor: grab;
+  pointer-events: auto;
+  stroke: #17201c;
+  stroke-width: 1.5;
+}
+
+.plan-opening:active {
+  cursor: grabbing;
+}
+
+.plan-opening.door {
+  fill: rgba(36, 89, 184, 0.82);
+}
+
+.plan-opening.window {
+  fill: rgba(31, 122, 92, 0.82);
+}
+
+.plan-opening.other {
+  fill: rgba(161, 98, 7, 0.8);
+}
+
+.plan-opening.panel-kept {
+  fill-opacity: 0.22;
+  stroke-opacity: 0.38;
+  stroke-dasharray: 4 3;
 }
 
 .resize-handle {
@@ -1053,6 +1183,68 @@ label {
 
   .quick-grid .wide {
     grid-column: 1 / -1;
+  }
+
+  .quick-openings {
+    display: grid;
+    gap: 8px;
+    max-height: 42vh;
+    overflow: auto;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+
+  .quick-opening-title {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+  }
+
+  .quick-opening-actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .quick-opening-actions button {
+    min-height: 34px;
+    padding: 0 6px;
+  }
+
+  .quick-opening-list {
+    display: grid;
+    gap: 8px;
+  }
+
+  .quick-opening-row {
+    display: grid;
+    gap: 8px;
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+  }
+
+  .quick-opening-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .quick-opening-head button {
+    min-height: 36px;
+    padding: 0 9px;
+  }
+
+  .quick-opening-fields,
+  .quick-arch-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .wall-face-controls {
+    grid-template-columns: 1fr;
   }
 }
 

@@ -49,6 +49,10 @@ def default_wall(name: str) -> dict[str, Any]:
         "length": "",
         "height": "2.8",
         "notes": "",
+        "faces": {
+            "inside": {"noPanel": None, "panelLength": ""},
+            "outside": {"role": "auto", "noPanel": None, "mergeLength": "", "panelLength": ""},
+        },
         "openings": [],
         "photos": [],
     }

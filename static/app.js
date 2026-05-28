@@ -11,6 +11,17 @@ const sideLabel = {
   south: "南",
   west: "西",
 };
+const defaultOpeningImages = {
+  door: "/static/defaults/door.jpg",
+  window: "/static/defaults/arch-window.jpg",
+};
+const wallFaceRoles = ["auto", "inner", "outer", "merged"];
+const wallFaceRoleLabel = {
+  auto: "自动",
+  inner: "内墙",
+  outer: "外墙",
+  merged: "合并墙",
+};
 const legacyWallNames = new Set([
   "墙 A",
   "墙 B",
@@ -75,8 +86,16 @@ function newWall(name) {
     length: "",
     height: "2.8",
     notes: "",
+    faces: defaultWallFaces(),
     openings: [],
     photos: [],
+  };
+}
+
+function defaultWallFaces() {
+  return {
+    inside: { noPanel: null, panelLength: "" },
+    outside: { role: "auto", noPanel: null, mergeLength: "", panelLength: "" },
   };
 }
 
@@ -193,10 +212,66 @@ function normalizeRoom(room, roomIndex) {
       wall.length = wall.length ?? "";
       wall.height = wall.height ?? "2.8";
       wall.notes = wall.notes || "";
+      wall.faces = normalizeWallFaces(wall.faces);
       wall.openings = Array.isArray(wall.openings) ? wall.openings : [];
+      wall.openings.forEach(normalizeOpening);
       wall.photos = Array.isArray(wall.photos) ? wall.photos : [];
     });
     ensureRoomLayout(room, roomIndex);
+}
+
+function normalizeWallFaces(faces) {
+  const defaults = defaultWallFaces();
+  const insideFace = faces?.inside || faces?.room || faces?.inner || {};
+  const outsideFace = faces?.outside || faces?.opposite || faces?.outer || {};
+  return {
+    inside: {
+      ...defaults.inside,
+      ...insideFace,
+      noPanel: insideFace.noPanel === true ? true : insideFace.noPanel === false ? false : null,
+      panelLength: insideFace.panelLength ?? insideFace.availableLength ?? "",
+    },
+    outside: {
+      ...defaults.outside,
+      ...outsideFace,
+      role: wallFaceRoles.includes(outsideFace.role) ? outsideFace.role : defaults.outside.role,
+      noPanel: outsideFace.noPanel === true ? true : outsideFace.noPanel === false ? false : null,
+      mergeLength: outsideFace.mergeLength ?? "",
+      panelLength: outsideFace.panelLength ?? outsideFace.availableLength ?? "",
+    },
+  };
+}
+
+function normalizeOpening(opening) {
+  opening.id = opening.id || makeId("opening");
+  opening.type = ["door", "window", "other"].includes(opening.type) ? opening.type : "other";
+  opening.label = opening.label || openingTypeLabel(opening.type);
+  ensureOpeningTemplateImage(opening);
+  if (opening.type === "window") {
+    opening.shape = opening.shape || "arch";
+    opening.archHeight = opening.archHeight ?? "45";
+    opening.bottomLength = opening.bottomLength ?? "111";
+    opening.rightSide = opening.rightSide ?? "106";
+    opening.arcLength = opening.arcLength ?? "";
+    opening.leftSide = opening.leftSide ?? "106";
+    opening.frameWidth = opening.frameWidth ?? "111";
+  }
+  opening.offset = opening.offset ?? opening.position ?? "0";
+  opening.width = opening.width ?? "";
+  opening.height = opening.height ?? (opening.type === "door" ? "2.1" : "");
+  if (opening.type === "window" && (!numeric(opening.width) || !numeric(opening.height))) {
+    syncArchOpeningProjection(opening);
+  }
+  opening.sill = opening.sill ?? (opening.type === "window" ? "0.95" : "0");
+  opening.count = opening.count ?? 1;
+  opening.noPanel = opening.noPanel !== false;
+  opening.linkId = opening.linkId || opening.id;
+}
+
+function ensureOpeningTemplateImage(opening) {
+  if (opening && !opening.templateImage && defaultOpeningImages[opening.type]) {
+    opening.templateImage = defaultOpeningImages[opening.type];
+  }
 }
 
 function ensureRoomLayout(room, index) {
@@ -244,9 +319,207 @@ function numberValue(value, fallback = 0) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+function optionalNonNegativeNumber(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+  const parsed = Number.parseFloat(raw.replace(",", "."));
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
 function formatNumber(value, digits = 2) {
   if (!Number.isFinite(Number(value))) return "0";
   return Number(value).toFixed(digits).replace(/\.?0+$/, "");
+}
+
+function clampNumber(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function openingTypeLabel(type) {
+  if (type === "door") return "门";
+  if (type === "window") return "窗";
+  return "其他";
+}
+
+function isOpeningNoPanel(opening) {
+  return opening?.noPanel !== false;
+}
+
+function isWallFaceNoPanel(wall, faceKey) {
+  const mappedKey = faceKey === "room" ? "inside" : faceKey === "opposite" ? "outside" : faceKey;
+  return wall?.faces?.[mappedKey]?.noPanel === true;
+}
+
+function defaultWallFaceNoPanel(faceKey, role) {
+  if (faceKey === "outside") return role === "outer";
+  return false;
+}
+
+function wallFaceNoPanel(wall, faceKey, role) {
+  return wall?.faces?.[faceKey]?.noPanel ?? defaultWallFaceNoPanel(faceKey, role);
+}
+
+function setWallFaceRole(wall, faceKey, role) {
+  wall.faces = normalizeWallFaces(wall.faces);
+  wall.faces[faceKey].role = role;
+  wall.faces[faceKey].noPanel = role === "auto" ? null : defaultWallFaceNoPanel(faceKey, role);
+}
+
+function wallOppositeRole(wall, room, wallIndexValue) {
+  const configured = wall?.faces?.outside?.role || wall?.faces?.opposite?.role || "auto";
+  if (configured !== "auto") return configured;
+  return sharedWallLinksFor(room, wallIndexValue).length ? "merged" : "outer";
+}
+
+function wallFaceCount(wall, room, wallIndexValue) {
+  const oppositeRole = wallOppositeRole(wall, room, wallIndexValue);
+  const wallLength = wallLengthForRoom(room, wall);
+  const insideFaceCount = !wallFaceNoPanel(wall, "inside", oppositeRole) && effectiveInsidePanelLength(wall, room, wallIndexValue) > 0 ? 1 : 0;
+  const outsideFaceCount = !wallFaceNoPanel(wall, "outside", oppositeRole) && effectiveOutsidePanelLength(wall, room, wallIndexValue, oppositeRole) > 0 ? 1 : 0;
+  if (!wallLength) return 0;
+  return insideFaceCount + outsideFaceCount;
+}
+
+function wallMergeLength(wall, room, wallIndexValue) {
+  const manual = optionalNonNegativeNumber(wall?.faces?.outside?.mergeLength ?? wall?.faces?.opposite?.mergeLength);
+  if (manual !== null) return manual;
+  const segment = wallSegment(room, wallIndexValue);
+  const sharedLength = sharedWallLinksFor(room, wallIndexValue).reduce((sum, link) => sum + Math.max(0, link.overlapEnd - link.overlapStart), 0);
+  return sharedLength || Math.max(0, segment.end - segment.start);
+}
+
+function effectiveWallPanelLength(wall, room, wallIndexValue) {
+  const wallLength = wallLengthForRoom(room, wall);
+  const oppositeRole = wallOppositeRole(wall, room, wallIndexValue);
+  const mergeLength = oppositeRole === "merged" ? Math.min(wallLength, wallMergeLength(wall, room, wallIndexValue)) : 0;
+  const insideAvailableLength = effectiveInsidePanelLength(wall, room, wallIndexValue);
+  const insideLength = wallFaceNoPanel(wall, "inside", oppositeRole) ? 0 : insideAvailableLength;
+  const outsideAvailableLength = effectiveOutsidePanelLength(wall, room, wallIndexValue, oppositeRole);
+  const outsideLength = wallFaceNoPanel(wall, "outside", oppositeRole) ? 0 : outsideAvailableLength;
+  return {
+    insideAvailableLength,
+    insideLength,
+    outsideLength,
+    outsideAvailableLength,
+    mergeLength,
+    totalLength: insideLength + outsideLength,
+    faceCount: wallFaceCount(wall, room, wallIndexValue),
+    oppositeRole,
+  };
+}
+
+function defaultOutsidePanelLength(wall, room, wallIndexValue, role = wallOppositeRole(wall, room, wallIndexValue)) {
+  const wallLength = wallLengthForRoom(room, wall);
+  const mergeLength = role === "merged" ? Math.min(wallLength, wallMergeLength(wall, room, wallIndexValue)) : 0;
+  return Math.max(0, wallLength - mergeLength);
+}
+
+function effectiveInsidePanelLength(wall, room, wallIndexValue) {
+  const wallLength = wallLengthForRoom(room, wall);
+  const manualLength = optionalNonNegativeNumber(wall?.faces?.inside?.panelLength);
+  return clampNumber(manualLength ?? wallLength, 0, wallLength);
+}
+
+function effectiveOutsidePanelLength(wall, room, wallIndexValue, role = wallOppositeRole(wall, room, wallIndexValue)) {
+  const wallLength = wallLengthForRoom(room, wall);
+  const manualLength = optionalNonNegativeNumber(wall?.faces?.outside?.panelLength);
+  return clampNumber(manualLength ?? defaultOutsidePanelLength(wall, room, wallIndexValue, role), 0, wallLength);
+}
+
+function wallFaceLengthInputValue(wall, faceKey, defaultLength) {
+  const value = wall?.faces?.[faceKey]?.panelLength ?? "";
+  return String(value).trim() === "" ? formatNumber(defaultLength) : value;
+}
+
+function wallFaceControlsHtml(wall, room, wallIndexValue, compact = false) {
+  const oppositeRole = wallOppositeRole(wall, room, wallIndexValue);
+  const lengths = effectiveWallPanelLength(wall, room, wallIndexValue);
+  const mergeLength = wall?.faces?.outside?.mergeLength ?? "";
+  const defaultInsideLength = wallLengthForRoom(room, wall);
+  const defaultOutsideLength = defaultOutsidePanelLength(wall, room, wallIndexValue, oppositeRole);
+  const displayMergeLength = String(mergeLength).trim() === "" ? formatNumber(lengths.mergeLength) : mergeLength;
+  const mergeLengthInput = oppositeRole === "merged"
+    ? `<input data-wall-face-field="mergeLength" data-wall-face="outside" data-wall-id="${html(wall.id)}" inputmode="decimal" value="${html(displayMergeLength)}" placeholder="${html(formatNumber(wallMergeLength(wall, room, wallIndexValue)))}" />`
+    : `<input inputmode="decimal" value="0" disabled />`;
+  const classes = compact ? "wall-face-controls compact" : "wall-face-controls";
+  return `
+    <div class="${classes}">
+      <label>墙体类型
+        <select data-wall-face-role="outside" data-wall-id="${html(wall.id)}">
+          <option value="auto" ${wall.faces.outside.role === "auto" ? "selected" : ""}>自动（当前${wallFaceRoleLabel[oppositeRole]}）</option>
+          <option value="inner" ${wall.faces.outside.role === "inner" ? "selected" : ""}>内墙：内外都可铺</option>
+          <option value="outer" ${wall.faces.outside.role === "outer" ? "selected" : ""}>外墙：外默认不铺</option>
+          <option value="merged" ${wall.faces.outside.role === "merged" ? "selected" : ""}>合并墙：外按剩余长度</option>
+        </select>
+      </label>
+      <label>合并长度(m)
+        ${mergeLengthInput}
+      </label>
+      <label class="wall-face-length">内可铺长度(m)
+        <input data-wall-face-field="panelLength" data-wall-face="inside" data-wall-id="${html(wall.id)}" inputmode="decimal" value="${html(wallFaceLengthInputValue(wall, "inside", defaultInsideLength))}" placeholder="${html(formatNumber(defaultInsideLength))}" />
+      </label>
+      <label class="wall-face-length">外可铺长度(m)
+        <input data-wall-face-field="panelLength" data-wall-face="outside" data-wall-id="${html(wall.id)}" inputmode="decimal" value="${html(wallFaceLengthInputValue(wall, "outside", defaultOutsideLength))}" placeholder="${html(formatNumber(defaultOutsideLength))}" />
+      </label>
+      <label class="check-control">
+        <input type="checkbox" data-wall-face-check="noPanel" data-wall-face="inside" data-wall-id="${html(wall.id)}" ${wallFaceNoPanel(wall, "inside", oppositeRole) ? "checked" : ""} />
+        <span>内不设置木墙板</span>
+      </label>
+      <label class="check-control">
+        <input type="checkbox" data-wall-face-check="noPanel" data-wall-face="outside" data-wall-id="${html(wall.id)}" ${wallFaceNoPanel(wall, "outside", oppositeRole) ? "checked" : ""} />
+        <span>外不设置木墙板</span>
+      </label>
+    </div>
+  `;
+}
+
+function openingDefaults(type) {
+  if (type === "door") {
+    return {
+      width: "0.95",
+      height: "2.1",
+      sill: "0",
+      templateImage: defaultOpeningImages.door,
+    };
+  }
+  if (type === "window") {
+    return {
+      label: "圆弧拱窗",
+      shape: "arch",
+      width: "1.11",
+      height: "1.51",
+      sill: "0.95",
+      archHeight: "45",
+      bottomLength: "111",
+      rightSide: "106",
+      arcLength: "",
+      leftSide: "106",
+      frameWidth: "111",
+      templateImage: defaultOpeningImages.window,
+    };
+  }
+  return { width: "0.5", height: "0.5", sill: "0" };
+}
+
+function archProjection(opening) {
+  const widthCm = numeric(opening.bottomLength) || numeric(opening.frameWidth);
+  const sideCm = Math.max(numeric(opening.leftSide), numeric(opening.rightSide));
+  const heightCm = sideCm + numeric(opening.archHeight);
+  return {
+    width: widthCm ? formatNumber(widthCm / 100, 3) : "",
+    height: heightCm ? formatNumber(heightCm / 100, 3) : "",
+  };
+}
+
+function isArchDimensionField(field) {
+  return ["archHeight", "bottomLength", "rightSide", "arcLength", "leftSide", "frameWidth"].includes(field);
+}
+
+function syncArchOpeningProjection(opening) {
+  if (opening?.type !== "window" || opening.shape !== "arch") return;
+  const projection = archProjection(opening);
+  if (projection.width) opening.width = projection.width;
+  if (projection.height) opening.height = projection.height;
 }
 
 function html(value) {
@@ -278,6 +551,10 @@ function setActiveBuilding(buildingId) {
 
 function allRooms() {
   return state.buildings.flatMap((building) => building.rooms.map((room) => ({ building, room })));
+}
+
+function roomsForRoom(room) {
+  return state.buildings.find((building) => building.rooms.some((candidate) => candidate.id === room?.id))?.rooms || state.rooms;
 }
 
 function selectedRoom() {
@@ -319,6 +596,11 @@ function findRoomForWall(wallId) {
   return state.rooms.find((room) => room.walls.some((wall) => wall.id === wallId)) || null;
 }
 
+function findOpening(wallId, openingId) {
+  const wall = findWall(wallId);
+  return wall?.openings.find((opening) => opening.id === openingId) || null;
+}
+
 function wallIndex(room, wallId) {
   return room?.walls.findIndex((wall) => wall.id === wallId) ?? -1;
 }
@@ -342,7 +624,8 @@ function setWallLengthFromModel(room, wall, value) {
   syncRoomWallLengths(room, true);
 }
 
-function calcOpening(opening) {
+function calcOpening(opening, faceMultiplier = 1) {
+  if (!isOpeningNoPanel(opening)) return 0;
   const panelHeight = numeric(state.panelHeight);
   const width = numeric(opening.width);
   const height = numeric(opening.height);
@@ -351,25 +634,46 @@ function calcOpening(opening) {
   const bottom = Math.max(0, sill);
   const top = bottom + height;
   const overlapHeight = Math.max(0, Math.min(panelHeight, top) - Math.max(0, bottom));
-  return width * overlapHeight * count;
+  return width * overlapHeight * count * faceMultiplier;
 }
 
-function calcWall(wall) {
+function openingExportText(opening) {
+  const base = [
+    opening.label || openingTypeLabel(opening.type),
+    `位置${opening.offset || 0}`,
+    `宽${opening.width || 0}`,
+    `高${opening.height || 0}`,
+    `离地${opening.sill || 0}`,
+    `数${opening.count || 1}`,
+    isOpeningNoPanel(opening) ? "不铺木墙板" : "铺木墙板",
+  ];
+  if (opening.type === "window" && opening.shape === "arch") {
+    base.push(`圆弧拱: 高${opening.archHeight || 0}cm 底长${opening.bottomLength || 0}cm 右侧${opening.rightSide || 0}cm 长${opening.arcLength || 0}cm 左侧${opening.leftSide || 0}cm 宽${opening.frameWidth || 0}cm`);
+  }
+  if (opening.templateImage) {
+    base.push(`参考图${opening.templateImage}`);
+  }
+  return base.join(" ");
+}
+
+function calcWall(wall, room = findRoomForWall(wall.id)) {
   const panelHeight = numeric(state.panelHeight);
-  const gross = numeric(wall.length) * panelHeight;
-  const deduction = wall.openings.reduce((sum, opening) => sum + calcOpening(opening), 0);
+  const index = wallIndex(room, wall?.id);
+  const panelLength = room && index >= 0 ? effectiveWallPanelLength(wall, room, index) : { totalLength: numeric(wall.length), faceCount: 1, mergeLength: 0, oppositeRole: "outer" };
+  const gross = panelLength.totalLength * panelHeight;
+  const deduction = wall.openings.reduce((sum, opening) => sum + calcOpening(opening, panelLength.faceCount), 0);
   const net = Math.max(0, gross - deduction);
   const purchase = net * (1 + numeric(state.wastePercent) / 100);
   const effectiveWidth = numeric(state.board.effectiveWidth) || numeric(state.board.width);
   const boardArea = numeric(state.board.length) * effectiveWidth;
   const boards = boardArea > 0 ? Math.ceil(purchase / boardArea) : 0;
-  return { gross, deduction, net, purchase, boards };
+  return { gross, deduction, net, purchase, boards, ...panelLength };
 }
 
 function calcRoom(room) {
   return room.walls.reduce(
     (total, wall) => {
-      const value = calcWall(wall);
+      const value = calcWall(wall, room);
       total.gross += value.gross;
       total.deduction += value.deduction;
       total.net += value.net;
@@ -384,7 +688,7 @@ function calcRoom(room) {
 function calcProject() {
   return allRooms().reduce(
     (total, room) => {
-      const value = calcRoom(room.room);
+        const value = calcRoom(room.room);
       total.gross += value.gross;
       total.deduction += value.deduction;
       total.net += value.net;
@@ -457,8 +761,9 @@ async function loadProject() {
   state = normalizeProject(result.project);
   selectedRoomId = state.activeRoomId;
   ensureSelection();
+  const sharedOpeningsChanged = syncAllSharedOpenings();
   render();
-  if (needsMigration) {
+  if (needsMigration || sharedOpeningsChanged) {
     scheduleSave();
   }
 }
@@ -720,6 +1025,8 @@ function previewWallHtml(wall, side) {
 }
 
 function wallHtml(wall) {
+  const room = findRoomForWall(wall.id);
+  const wallIndexValue = wallIndex(room, wall.id);
   return `
     <article class="wall-card" data-wall-id="${html(wall.id)}">
       <div class="wall-head">
@@ -746,18 +1053,13 @@ function wallHtml(wall) {
         <label>墙面备注
           <input data-wall-field="notes" data-wall-id="${html(wall.id)}" value="${html(wall.notes)}" placeholder="例如：左侧门，右侧窗" />
         </label>
+        ${room ? wallFaceControlsHtml(wall, room, wallIndexValue) : ""}
 
         <div class="section-title">
           <h3>门窗</h3>
-          <div class="segmented">
-            <button data-action="add-opening" data-type="door" data-wall-id="${html(wall.id)}">门</button>
-            <button data-action="add-opening" data-type="window" data-wall-id="${html(wall.id)}">窗</button>
-            <button data-action="add-opening" data-type="other" data-wall-id="${html(wall.id)}">其他</button>
-          </div>
+          ${openingActionButtonsHtml(wall)}
         </div>
-        <div class="opening-list">
-          ${wall.openings.length ? wall.openings.map((opening) => openingHtml(wall, opening)).join("") : '<div class="empty">暂无门窗记录。</div>'}
-        </div>
+        ${openingsEditorHtml(wall)}
 
         <div class="section-title">
           <h3>照片</h3>
@@ -771,9 +1073,36 @@ function wallHtml(wall) {
 }
 
 function openingHtml(wall, opening) {
-  const fallbackLabel = opening.type === "door" ? "门" : opening.type === "window" ? "窗" : "其他";
+  const fallbackLabel = openingTypeLabel(opening.type);
+  const templateImage = openingTemplateImageHtml(opening);
+  const archFields =
+    opening.type === "window" && opening.shape === "arch"
+      ? `
+        <div class="opening-arch-fields">
+          <label>拱高(cm)
+            <input data-opening-field="archHeight" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.archHeight)}" />
+          </label>
+          <label>底长(cm)
+            <input data-opening-field="bottomLength" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.bottomLength)}" />
+          </label>
+          <label>右侧(cm)
+            <input data-opening-field="rightSide" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.rightSide)}" />
+          </label>
+          <label>拱长(cm)
+            <input data-opening-field="arcLength" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.arcLength)}" />
+          </label>
+          <label>左侧(cm)
+            <input data-opening-field="leftSide" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.leftSide)}" />
+          </label>
+          <label>宽(cm)
+            <input data-opening-field="frameWidth" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.frameWidth)}" />
+          </label>
+        </div>
+      `
+      : "";
   return `
     <div class="opening-row" data-opening-id="${html(opening.id)}">
+      ${templateImage}
       <div class="opening-main">
         <label>名称
           <input data-opening-field="label" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" value="${html(opening.label || fallbackLabel)}" />
@@ -781,6 +1110,9 @@ function openingHtml(wall, opening) {
         <button class="danger" data-action="delete-opening" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}">删除</button>
       </div>
       <div class="opening-fields">
+        <label>距墙起点(m)
+          <input data-opening-field="offset" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.offset ?? 0)}" />
+        </label>
         <label>宽(m)
           <input data-opening-field="width" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.width)}" />
         </label>
@@ -793,6 +1125,115 @@ function openingHtml(wall, opening) {
         <label>数量
           <input data-opening-field="count" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="numeric" value="${html(opening.count || 1)}" />
         </label>
+      </div>
+      ${archFields}
+      <label class="check-control opening-check">
+        <input type="checkbox" data-opening-check="noPanel" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" ${isOpeningNoPanel(opening) ? "checked" : ""} />
+        <span>不设置木墙板</span>
+      </label>
+    </div>
+  `;
+}
+
+function openingActionButtonsHtml(wall) {
+  return `
+    <div class="segmented opening-actions">
+      <button data-action="add-opening" data-type="door" data-wall-id="${html(wall.id)}">门</button>
+      <button data-action="add-opening" data-type="window" data-wall-id="${html(wall.id)}">窗</button>
+      <button data-action="add-opening" data-type="other" data-wall-id="${html(wall.id)}">其他</button>
+    </div>
+  `;
+}
+
+function openingsEditorHtml(wall) {
+  return `
+    <div class="opening-list">
+      ${wall.openings.length ? wall.openings.map((opening) => openingHtml(wall, opening)).join("") : '<div class="empty">暂无门窗记录。</div>'}
+    </div>
+  `;
+}
+
+function quickOpeningHtml(wall, opening) {
+  const fallbackLabel = openingTypeLabel(opening.type);
+  const templateImage = openingTemplateImageHtml(opening);
+  const archFields =
+    opening.type === "window" && opening.shape === "arch"
+      ? `
+        <div class="quick-arch-fields">
+          <label>底长(cm)
+            <input data-opening-field="bottomLength" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.bottomLength)}" />
+          </label>
+          <label>拱高(cm)
+            <input data-opening-field="archHeight" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.archHeight)}" />
+          </label>
+          <label>左侧(cm)
+            <input data-opening-field="leftSide" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.leftSide)}" />
+          </label>
+          <label>右侧(cm)
+            <input data-opening-field="rightSide" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.rightSide)}" />
+          </label>
+          <label>拱长(cm)
+            <input data-opening-field="arcLength" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.arcLength)}" />
+          </label>
+          <label>宽(cm)
+            <input data-opening-field="frameWidth" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.frameWidth)}" />
+          </label>
+        </div>
+      `
+      : "";
+  return `
+    <div class="quick-opening-row" data-opening-id="${html(opening.id)}">
+      ${templateImage}
+      <div class="quick-opening-head">
+        <input data-opening-field="label" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" value="${html(opening.label || fallbackLabel)}" />
+        <button class="danger" data-action="delete-opening" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}">删除</button>
+      </div>
+      <div class="quick-opening-fields">
+        <label>位置(m)
+          <input data-opening-field="offset" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.offset ?? 0)}" />
+        </label>
+        <label>宽(m)
+          <input data-opening-field="width" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.width)}" />
+        </label>
+        <label>高(m)
+          <input data-opening-field="height" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.height)}" />
+        </label>
+        <label>离地(m)
+          <input data-opening-field="sill" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" inputmode="decimal" value="${html(opening.sill)}" />
+        </label>
+      </div>
+      ${archFields}
+      <label class="check-control opening-check">
+        <input type="checkbox" data-opening-check="noPanel" data-wall-id="${html(wall.id)}" data-opening-id="${html(opening.id)}" ${isOpeningNoPanel(opening) ? "checked" : ""} />
+        <span>不设置木墙板</span>
+      </label>
+    </div>
+  `;
+}
+
+function openingTemplateImageHtml(opening) {
+  if (!opening.templateImage) return "";
+  return `
+    <div class="opening-template">
+      <img src="${html(opening.templateImage)}" alt="${html(opening.label || openingTypeLabel(opening.type))}" loading="lazy" />
+      <span>默认参考图</span>
+    </div>
+  `;
+}
+
+function quickOpeningsHtml(wall) {
+  return `
+    <div class="quick-openings">
+      <div class="quick-opening-title">
+        <strong>门窗</strong>
+        <div class="quick-opening-actions">
+          <button data-action="add-opening" data-type="door" data-wall-id="${html(wall.id)}">门</button>
+          <button data-action="add-opening" data-type="window" data-wall-id="${html(wall.id)}">窗</button>
+          <button data-action="add-opening" data-type="other" data-wall-id="${html(wall.id)}">其他</button>
+        </div>
+      </div>
+      <div class="quick-opening-list">
+        ${wall.openings.length ? wall.openings.map((opening) => quickOpeningHtml(wall, opening)).join("") : '<div class="empty">暂无门窗。</div>'}
       </div>
     </div>
   `;
@@ -945,6 +1386,8 @@ function mobileQuickHtml(room, wall) {
       </label>
       <button class="primary wide" data-action="choose-photo" data-wall-id="${html(wall.id)}">拍照/传图</button>
     </div>
+    ${wallFaceControlsHtml(wall, room, wallIndex(room, wall.id), true)}
+    ${quickOpeningsHtml(wall)}
   `;
 }
 
@@ -1004,6 +1447,7 @@ function modelPropertiesHtml(room, wall) {
           <input data-wall-field="notes" data-wall-id="${html(wall.id)}" value="${html(wall.notes)}" />
         </label>
       </div>
+      ${wallFaceControlsHtml(wall, room, sideIndex)}
       <div class="texture-row">
         <button class="primary" data-action="choose-photo" data-wall-id="${html(wall.id)}">上传贴图</button>
         ${
@@ -1015,6 +1459,14 @@ function modelPropertiesHtml(room, wall) {
       <div class="photos texture-gallery">
         ${wall.photos.length ? wall.photos.map((photo) => photoHtml(wall, photo)).join("") : ""}
       </div>
+    </section>
+
+    <section class="section">
+      <div class="section-title">
+        <h2>门窗</h2>
+        ${openingActionButtonsHtml(wall)}
+      </div>
+      ${openingsEditorHtml(wall)}
     </section>
   `;
 }
@@ -1129,6 +1581,58 @@ function roomsShareWall(roomA, roomB, tolerance = 0.08) {
   return (verticalTouch && verticalOverlap) || (horizontalTouch && horizontalOverlap);
 }
 
+function wallSegment(room, wallIndexValue) {
+  const edges = roomEdges(room);
+  if (wallIndexValue === 0) {
+    return { orientation: "h", fixed: edges.top, start: edges.left, end: edges.right, wallIndex: wallIndexValue };
+  }
+  if (wallIndexValue === 1) {
+    return { orientation: "v", fixed: edges.right, start: edges.top, end: edges.bottom, wallIndex: wallIndexValue };
+  }
+  if (wallIndexValue === 2) {
+    return { orientation: "h", fixed: edges.bottom, start: edges.left, end: edges.right, wallIndex: wallIndexValue };
+  }
+  return { orientation: "v", fixed: edges.left, start: edges.top, end: edges.bottom, wallIndex: wallIndexValue };
+}
+
+function oppositeWallIndex(index) {
+  return [2, 3, 0, 1][index] ?? -1;
+}
+
+function sharedWallLinksFor(room, wallIndexValue, tolerance = 0.08) {
+  const source = wallSegment(room, wallIndexValue);
+  return roomsForRoom(room)
+    .filter((candidate) => candidate.id !== room.id)
+    .map((candidate) => {
+      const targetIndex = oppositeWallIndex(wallIndexValue);
+      const target = wallSegment(candidate, targetIndex);
+      if (source.orientation !== target.orientation) return null;
+      if (Math.abs(source.fixed - target.fixed) > tolerance) return null;
+      const overlapStart = Math.max(source.start, target.start);
+      const overlapEnd = Math.min(source.end, target.end);
+      if (overlapEnd - overlapStart <= tolerance) return null;
+      return {
+        room: candidate,
+        wall: candidate.walls[targetIndex],
+        wallIndex: targetIndex,
+        overlapStart,
+        overlapEnd,
+        sourceSegment: source,
+        targetSegment: target,
+      };
+    })
+    .filter(Boolean);
+}
+
+function mirroredOpeningOffset(opening, sourceRoom, sourceWallIndex, targetRoom, targetWallIndex) {
+  const sourceSegment = wallSegment(sourceRoom, sourceWallIndex);
+  const targetSegment = wallSegment(targetRoom, targetWallIndex);
+  const openingWidth = numeric(opening.width);
+  const globalOpeningStart = sourceSegment.start + numberValue(opening.offset, 0);
+  const nextOffset = globalOpeningStart - targetSegment.start;
+  return formatNumber(clampNumber(nextOffset, 0, Math.max(0, targetSegment.end - targetSegment.start - openingWidth)), 3);
+}
+
 function linkedRoomIds(startRoomId) {
   if (!sharedWallLink) return [startRoomId];
   const visited = new Set([startRoomId]);
@@ -1175,6 +1679,10 @@ function planRoomHtml(room) {
       ${planWallLineHtml(room, 1, x, y, width, height)}
       ${planWallLineHtml(room, 2, x, y, width, height)}
       ${planWallLineHtml(room, 3, x, y, width, height)}
+      ${planOpeningMarkersHtml(room, 0, x, y, width, height)}
+      ${planOpeningMarkersHtml(room, 1, x, y, width, height)}
+      ${planOpeningMarkersHtml(room, 2, x, y, width, height)}
+      ${planOpeningMarkersHtml(room, 3, x, y, width, height)}
       ${room.id === selectedRoomId ? resizeHandlesHtml(room, x, y, width, height) : ""}
     </g>
   `;
@@ -1190,6 +1698,36 @@ function planWallLineHtml(room, index, x, y, width, height) {
     [x, y, x, y + height],
   ][index];
   return `<line class="plan-wall-line${selected}" data-plan-wall-id="${html(wall.id)}" data-plan-room-id="${html(room.id)}" x1="${points[0]}" y1="${points[1]}" x2="${points[2]}" y2="${points[3]}" />`;
+}
+
+function planOpeningMarkersHtml(room, index, x, y, width, height) {
+  const wall = room.walls[index];
+  if (!wall?.openings?.length) return "";
+  const wallLengthPx = index === 0 || index === 2 ? width : height;
+  const wallLengthM = wallLengthForRoom(room, wall);
+  if (!wallLengthM || !wallLengthPx) return "";
+  return wall.openings.map((opening) => planOpeningMarkerHtml(opening, index, x, y, width, height, wallLengthM, wallLengthPx, room.id, wall.id)).join("");
+}
+
+function planOpeningMarkerHtml(opening, index, x, y, width, height, wallLengthM, wallLengthPx, roomId, wallId) {
+  const openingWidthM = numeric(opening.width);
+  const markerWidth = Math.max(10, Math.min(wallLengthPx, (Math.min(openingWidthM || 0.12, wallLengthM) / wallLengthM) * wallLengthPx));
+  const offsetPx = clampNumber((numberValue(opening.offset, 0) / wallLengthM) * wallLengthPx, 0, Math.max(0, wallLengthPx - markerWidth));
+  const half = 4;
+  const type = ["door", "window"].includes(opening.type) ? opening.type : "other";
+  const panelClass = isOpeningNoPanel(opening) ? " no-panel" : " panel-kept";
+  const label = `${opening.label || openingTypeLabel(opening.type)} ${formatNumber(numberValue(opening.offset, 0))}m`;
+  const attrs = `data-plan-opening-id="${html(opening.id)}" data-plan-wall-id="${html(wallId)}" data-plan-wall-index="${index}" data-plan-room-id="${html(roomId)}"`;
+  if (index === 0) {
+    return `<rect class="plan-opening ${type}${panelClass}" ${attrs} x="${x + offsetPx}" y="${y - half}" width="${markerWidth}" height="${half * 2}" rx="3"><title>${html(label)}</title></rect>`;
+  }
+  if (index === 1) {
+    return `<rect class="plan-opening ${type}${panelClass}" ${attrs} x="${x + width - half}" y="${y + offsetPx}" width="${half * 2}" height="${markerWidth}" rx="3"><title>${html(label)}</title></rect>`;
+  }
+  if (index === 2) {
+    return `<rect class="plan-opening ${type}${panelClass}" ${attrs} x="${x + offsetPx}" y="${y + height - half}" width="${markerWidth}" height="${half * 2}" rx="3"><title>${html(label)}</title></rect>`;
+  }
+  return `<rect class="plan-opening ${type}${panelClass}" ${attrs} x="${x - half}" y="${y + offsetPx}" width="${half * 2}" height="${markerWidth}" rx="3"><title>${html(label)}</title></rect>`;
 }
 
 function resizeHandlesHtml(room, x, y, width, height) {
@@ -1316,6 +1854,15 @@ function refreshModelFieldsOnly() {
   });
 }
 
+function refreshOpeningProjectionFields(opening) {
+  document.querySelectorAll(`[data-opening-id="${opening.id}"][data-opening-field="width"]`).forEach((input) => {
+    if (input !== document.activeElement) input.value = opening.width ?? "";
+  });
+  document.querySelectorAll(`[data-opening-id="${opening.id}"][data-opening-field="height"]`).forEach((input) => {
+    if (input !== document.activeElement) input.value = opening.height ?? "";
+  });
+}
+
 function setInputValue(dataName, field, value) {
   document.querySelectorAll(`[data-${dataName}="${field}"]`).forEach((input) => {
     if (input !== document.activeElement) input.value = value;
@@ -1338,7 +1885,7 @@ function refreshMetrics() {
   setMetric("room-boards", `${roomTotal.boards}块`);
 
   room.walls.forEach((wall) => {
-    const value = calcWall(wall);
+    const value = calcWall(wall, room);
     setWallMetric(wall.id, "gross", `${formatNumber(value.gross)}㎡`);
     setWallMetric(wall.id, "deduction", `${formatNumber(value.deduction)}㎡`);
     setWallMetric(wall.id, "boards", `${value.boards}块`);
@@ -1422,7 +1969,7 @@ function cloneBuildingData(source, index) {
         openings: (wall.openings || []).map((opening) => {
           const newOpeningId = makeId("opening");
           openingIdMap.set(opening.id, newOpeningId);
-          return { ...opening, id: newOpeningId };
+          return { ...opening, id: newOpeningId, linkId: newOpeningId };
         }),
         photos: Array.isArray(wall.photos) ? wall.photos.map((photo) => ({ ...photo })) : [],
       };
@@ -1471,18 +2018,137 @@ function deleteRoom(roomId) {
   render();
 }
 
+function createOpening(type) {
+  const defaults = openingDefaults(type);
+  const id = makeId("opening");
+  return {
+    id,
+    linkId: id,
+    type,
+    label: defaults.label || openingTypeLabel(type),
+    offset: "0",
+    width: defaults.width,
+    height: defaults.height,
+    sill: defaults.sill,
+    count: 1,
+    noPanel: true,
+    shape: defaults.shape,
+    templateImage: defaults.templateImage,
+    archHeight: defaults.archHeight,
+    bottomLength: defaults.bottomLength,
+    rightSide: defaults.rightSide,
+    arcLength: defaults.arcLength,
+    leftSide: defaults.leftSide,
+    frameWidth: defaults.frameWidth,
+  };
+}
+
+function cloneOpeningForWall(opening, offset) {
+  ensureOpeningTemplateImage(opening);
+  return {
+    ...structuredCloneSafe(opening),
+    id: makeId("opening"),
+    linkId: opening.linkId || opening.id,
+    offset,
+  };
+}
+
+function linkedOpeningGroup(opening) {
+  const linkId = opening.linkId || opening.id;
+  const group = [];
+  state.rooms.forEach((room) => {
+    room.walls.forEach((wall) => {
+      wall.openings.forEach((candidate) => {
+        if ((candidate.linkId || candidate.id) === linkId) {
+          group.push({ room, wall, opening: candidate });
+        }
+      });
+    });
+  });
+  return group;
+}
+
+function updateLinkedOpeningFields(opening, sourceWallId, changedField) {
+  if (changedField === "offset") return;
+  ensureOpeningTemplateImage(opening);
+  linkedOpeningGroup(opening).forEach((item) => {
+    if (item.opening.id === opening.id && item.wall.id === sourceWallId) return;
+    const keepId = item.opening.id;
+    const keepOffset = item.opening.offset;
+    Object.assign(item.opening, structuredCloneSafe(opening), {
+      id: keepId,
+      linkId: opening.linkId || opening.id,
+      offset: keepOffset,
+    });
+  });
+}
+
+function syncOpeningToSharedWalls(room, wall, opening) {
+  const sourceIndex = wallIndex(room, wall.id);
+  if (sourceIndex < 0) return false;
+  let changed = false;
+  ensureOpeningTemplateImage(opening);
+  const sourceLinkId = opening.linkId || opening.id;
+  if (opening.linkId !== sourceLinkId) {
+    opening.linkId = sourceLinkId;
+    changed = true;
+  }
+  sharedWallLinksFor(room, sourceIndex).forEach((link) => {
+    const sourceSegment = wallSegment(room, sourceIndex);
+    const openingStart = sourceSegment.start + numberValue(opening.offset, 0);
+    const openingEnd = openingStart + numeric(opening.width);
+    const overlapsSharedSegment = openingEnd > link.overlapStart + 0.02 && openingStart < link.overlapEnd - 0.02;
+    if (!overlapsSharedSegment) {
+      const beforeCount = link.wall.openings.length;
+      link.wall.openings = link.wall.openings.filter((candidate) => (candidate.linkId || candidate.id) !== sourceLinkId);
+      if (link.wall.openings.length !== beforeCount) changed = true;
+      return;
+    }
+    const offset = mirroredOpeningOffset(opening, room, sourceIndex, link.room, link.wallIndex);
+    const existing = link.wall.openings.find((candidate) => (candidate.linkId || candidate.id) === sourceLinkId);
+    if (existing) {
+      const before = JSON.stringify(existing);
+      const existingId = existing.id;
+      Object.assign(existing, structuredCloneSafe(opening), {
+        id: existingId,
+        linkId: sourceLinkId,
+        offset,
+      });
+      if (before !== JSON.stringify(existing)) changed = true;
+    } else {
+      link.wall.openings.push(cloneOpeningForWall(opening, offset));
+      changed = true;
+    }
+  });
+  return changed;
+}
+
+function syncAllSharedOpenings() {
+  const groups = new Map();
+  state.rooms.forEach((room) => {
+    room.walls.forEach((wall) => {
+      wall.openings.forEach((opening) => {
+        const linkId = opening.linkId || opening.id;
+        if (!groups.has(linkId)) groups.set(linkId, []);
+        groups.get(linkId).push({ room, wall, opening });
+      });
+    });
+  });
+  let changed = false;
+  groups.forEach((items, linkId) => {
+    const { room, wall, opening } = items.find((item) => item.opening.id === linkId) || items[0];
+    if (syncOpeningToSharedWalls(room, wall, opening)) changed = true;
+  });
+  return changed;
+}
+
 function addOpening(wallId, type) {
   const wall = findWall(wallId);
   if (!wall) return;
-  wall.openings.push({
-    id: makeId("opening"),
-    type,
-    label: type === "door" ? "门" : type === "window" ? "窗" : "其他",
-    width: "",
-    height: type === "door" ? "2.1" : "",
-    sill: type === "window" ? "0.8" : "0",
-    count: 1,
-  });
+  const room = findRoomForWall(wallId);
+  const opening = createOpening(type);
+  wall.openings.push(opening);
+  if (room) syncOpeningToSharedWalls(room, wall, opening);
   scheduleSave();
   render();
 }
@@ -1490,7 +2156,16 @@ function addOpening(wallId, type) {
 function deleteOpening(wallId, openingId) {
   const wall = findWall(wallId);
   if (!wall) return;
+  const opening = wall.openings.find((item) => item.id === openingId);
+  const linkId = opening?.linkId || openingId;
   wall.openings = wall.openings.filter((opening) => opening.id !== openingId);
+  state.rooms.forEach((room) => {
+    room.walls.forEach((candidateWall) => {
+      if (candidateWall.id !== wallId) {
+        candidateWall.openings = candidateWall.openings.filter((candidate) => (candidate.linkId || candidate.id) !== linkId);
+      }
+    });
+  });
   scheduleSave();
   render();
 }
@@ -1509,13 +2184,13 @@ function exportJson() {
 }
 
 function exportCsv() {
-  const rows = [["房子", "房间", "墙面", "墙长m", "墙高m", "毛面积㎡", "扣除㎡", "净面积㎡", "含损耗采购㎡", "估算木板块数", "门窗", "备注"]];
+  const rows = [["房子", "房间", "墙面", "墙长m", "墙高m", "墙体类型", "合并长度m", "有效铺板长度m", "毛面积㎡", "扣除㎡", "净面积㎡", "含损耗采购㎡", "估算木板块数", "门窗", "备注"]];
   state.buildings.forEach((building) => {
     building.rooms.forEach((room) => {
       room.walls.forEach((wall) => {
-        const value = calcWall(wall);
+        const value = calcWall(wall, room);
         const openings = wall.openings
-          .map((opening) => `${opening.label || opening.type} 宽${opening.width || 0} 高${opening.height || 0} 离地${opening.sill || 0} 数${opening.count || 1}`)
+          .map(openingExportText)
           .join("；");
         rows.push([
           building.name,
@@ -1523,6 +2198,9 @@ function exportCsv() {
           wall.name,
           wall.length,
           wall.height,
+          `${wallFaceRoleLabel[value.oppositeRole]} / 内${wallFaceNoPanel(wall, "inside", value.oppositeRole) ? "不铺" : `铺${formatNumber(value.insideAvailableLength)}m`} / 外${wallFaceNoPanel(wall, "outside", value.oppositeRole) ? "不铺" : `铺${formatNumber(value.outsideAvailableLength)}m`}`,
+          formatNumber(value.mergeLength),
+          formatNumber(value.totalLength),
           formatNumber(value.gross),
           formatNumber(value.deduction),
           formatNumber(value.net),
@@ -1556,6 +2234,7 @@ async function importJson(file) {
   const payload = JSON.parse(await file.text());
   state = normalizeProject(payload);
   ensureSelection();
+  syncAllSharedOpenings();
   scheduleSave();
   render();
 }
@@ -1616,6 +2295,7 @@ function handlePlanPointerDown(event) {
   if (!svg) return false;
 
   const resizeHandle = event.target.closest("[data-resize-room-id]");
+  const openingMarker = event.target.closest("[data-plan-opening-id]");
   const wallLine = event.target.closest("[data-plan-wall-id]");
   const roomNode = event.target.closest("[data-plan-room-id]");
   const point = svgPoint(svg, event);
@@ -1634,6 +2314,27 @@ function handlePlanPointerDown(event) {
       startLayouts: snapshotRoomLayouts(),
       roomId: room.id,
     };
+  } else if (openingMarker) {
+    const room = state.rooms.find((item) => item.id === openingMarker.dataset.planRoomId);
+    const wall = findWall(openingMarker.dataset.planWallId);
+    const opening = findOpening(openingMarker.dataset.planWallId, openingMarker.dataset.planOpeningId);
+    const wallIndexValue = Number(openingMarker.dataset.planWallIndex);
+    if (!room || !wall || !opening || !Number.isInteger(wallIndexValue)) return true;
+    selectWall(wall.id);
+    planDrag = {
+      type: "opening",
+      pointerId: event.pointerId,
+      svg,
+      startPoint: point,
+      roomId: room.id,
+      wallId: wall.id,
+      wallIndex: wallIndexValue,
+      openingId: opening.id,
+      startOffset: numberValue(opening.offset, 0),
+    };
+    renderPlanOnly();
+    renderModelPropertiesOnly();
+    requestModelRender();
   } else if (wallLine) {
     selectWall(wallLine.dataset.planWallId);
     planDrag = null;
@@ -1678,6 +2379,24 @@ function handlePlanPointerDown(event) {
 function handlePlanPointerMove(event) {
   if (!planDrag || planDrag.pointerId !== event.pointerId) return false;
   const point = svgPoint(planDrag.svg, event);
+  if (planDrag.type === "opening") {
+    const room = state.rooms.find((item) => item.id === planDrag.roomId);
+    const wall = findWall(planDrag.wallId);
+    const opening = findOpening(planDrag.wallId, planDrag.openingId);
+    if (room && wall && opening) {
+      const wallIndexValue = planDrag.wallIndex;
+      const axisDelta = wallIndexValue === 0 || wallIndexValue === 2 ? point.x - planDrag.startPoint.x : point.y - planDrag.startPoint.y;
+      const openingWidth = numeric(opening.width);
+      const wallLength = wallLengthForRoom(room, wall);
+      opening.offset = formatNumber(clampNumber(snapValue(planDrag.startOffset + axisDelta), 0, Math.max(0, wallLength - openingWidth)), 3);
+      syncOpeningToSharedWalls(room, wall, opening);
+      renderPlanOnly();
+      renderModelPropertiesOnly();
+      requestModelRender();
+    }
+    event.preventDefault();
+    return true;
+  }
   if (planDrag.type === "move") {
     const primaryStart = planDrag.startLayouts?.[planDrag.roomId] || planDrag.startLayout;
     let deltaX = snapValue(Math.max(0, primaryStart.x + point.x - planDrag.startPoint.x)) - primaryStart.x;
@@ -1872,7 +2591,7 @@ function finishPlanDrag(event) {
     addLayoutRoom(layout);
     return true;
   }
-  if (planDrag.type === "move" || planDrag.type === "resize") {
+  if (planDrag.type === "move" || planDrag.type === "resize" || planDrag.type === "opening") {
     scheduleSave();
   }
   planDrag = null;
@@ -2075,10 +2794,10 @@ function addRoomModel(group, room, centerX, centerY) {
   group.add(floor);
 
   const wallData = [
-    { index: 0, length: width, px: x + width / 2, pz: z, rotY: 0 },
-    { index: 1, length: depth, px: x + width, pz: z + depth / 2, rotY: Math.PI / 2 },
-    { index: 2, length: width, px: x + width / 2, pz: z + depth, rotY: Math.PI },
-    { index: 3, length: depth, px: x, pz: z + depth / 2, rotY: -Math.PI / 2 },
+    { index: 0, length: width, px: x + width / 2, pz: z, rotY: 0, reverseOpeningOffset: false },
+    { index: 1, length: depth, px: x + width, pz: z + depth / 2, rotY: Math.PI / 2, reverseOpeningOffset: true },
+    { index: 2, length: width, px: x + width / 2, pz: z + depth, rotY: Math.PI, reverseOpeningOffset: true },
+    { index: 3, length: depth, px: x, pz: z + depth / 2, rotY: -Math.PI / 2, reverseOpeningOffset: false },
   ];
 
   wallData.forEach((data) => {
@@ -2101,7 +2820,67 @@ function addRoomModel(group, room, centerX, centerY) {
     edge.position.copy(mesh.position);
     edge.rotation.copy(mesh.rotation);
     group.add(edge);
+
+    addOpeningMarkers3D(group, wall, data, height);
   });
+}
+
+function addOpeningMarkers3D(group, wall, data, wallHeight) {
+  if (!wall?.openings?.length) return;
+  wall.openings.forEach((opening) => {
+    const openingWidth = Math.min(numeric(opening.width), data.length);
+    const openingHeight = Math.min(numeric(opening.height), wallHeight);
+    if (!openingWidth || !openingHeight) return;
+    const offset = clampNumber(numberValue(opening.offset, 0), 0, Math.max(0, data.length - openingWidth));
+    const localOffset = data.reverseOpeningOffset ? data.length - offset - openingWidth : offset;
+    const sill = clampNumber(numberValue(opening.sill, 0), 0, Math.max(0, wallHeight - openingHeight));
+    const markerGroup = new THREE.Group();
+    markerGroup.position.set(data.px, wallHeight / 2, data.pz);
+    markerGroup.rotation.y = data.rotY;
+
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(openingWidth, openingHeight),
+      openingMarkerMaterial(opening),
+    );
+    mesh.position.set(-data.length / 2 + localOffset + openingWidth / 2, sill + openingHeight / 2 - wallHeight / 2, 0.018);
+    markerGroup.add(mesh);
+
+    const edge = new THREE.LineSegments(
+      new THREE.EdgesGeometry(mesh.geometry),
+      new THREE.LineBasicMaterial({
+        color: isOpeningNoPanel(opening) ? 0x17201c : 0x8a9692,
+        transparent: true,
+        opacity: isOpeningNoPanel(opening) ? 0.9 : 0.36,
+      }),
+    );
+    edge.position.copy(mesh.position);
+    markerGroup.add(edge);
+    group.add(markerGroup);
+  });
+}
+
+function openingMarkerColor(opening) {
+  if (opening.type === "door") return 0x2459b8;
+  if (opening.type === "window") return 0x1f7a5c;
+  return 0xa16207;
+}
+
+function openingMarkerMaterial(opening) {
+  ensureOpeningTemplateImage(opening);
+  const materialConfig = {
+    color: openingMarkerColor(opening),
+    transparent: true,
+    opacity: isOpeningNoPanel(opening) ? 0.84 : 0.28,
+    roughness: 0.72,
+    metalness: 0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  };
+  if (opening.templateImage) {
+    materialConfig.map = getTexture(opening.templateImage);
+    materialConfig.color = 0xffffff;
+  }
+  return new THREE.MeshStandardMaterial(materialConfig);
 }
 
 function wallMaterial(wall, index) {
@@ -2372,6 +3151,38 @@ appEl.addEventListener("change", (event) => {
     window.localStorage.setItem("woodPanelSharedWallLink", String(sharedWallLink));
     renderPlanOnly();
   }
+  if (target.matches("[data-wall-face-role]")) {
+    const wall = findWall(target.dataset.wallId);
+    if (wall) {
+      setWallFaceRole(wall, target.dataset.wallFaceRole, target.value);
+      refreshMetrics();
+      renderModelPropertiesOnly();
+      scheduleSave();
+    }
+  }
+  if (target.matches("[data-wall-face-check]")) {
+    const wall = findWall(target.dataset.wallId);
+    if (wall) {
+      wall.faces = normalizeWallFaces(wall.faces);
+      wall.faces[target.dataset.wallFace].noPanel = target.checked;
+      refreshMetrics();
+      scheduleSave();
+    }
+  }
+  if (target.matches("[data-opening-check]")) {
+    const wall = findWall(target.dataset.wallId);
+    const room = findRoomForWall(target.dataset.wallId);
+    const opening = wall?.openings.find((item) => item.id === target.dataset.openingId);
+    if (opening) {
+      opening[target.dataset.openingCheck] = target.checked;
+      updateLinkedOpeningFields(opening, wall.id, target.dataset.openingCheck);
+      if (room) syncOpeningToSharedWalls(room, wall, opening);
+      renderPlanOnly();
+      requestModelRender();
+      refreshMetrics();
+      scheduleSave();
+    }
+  }
 });
 
 appEl.addEventListener("input", (event) => {
@@ -2459,10 +3270,33 @@ appEl.addEventListener("input", (event) => {
     }
   }
 
+  if (input.dataset.wallFaceField) {
+    const wall = findWall(input.dataset.wallId);
+    if (wall) {
+      wall.faces = normalizeWallFaces(wall.faces);
+      wall.faces[input.dataset.wallFace][input.dataset.wallFaceField] = input.value;
+      refreshMetrics();
+      renderModelPropertiesOnly();
+    }
+  }
+
   if (input.dataset.openingField) {
     const wall = findWall(input.dataset.wallId);
+    const room = findRoomForWall(input.dataset.wallId);
     const opening = wall?.openings.find((item) => item.id === input.dataset.openingId);
-    if (opening) opening[input.dataset.openingField] = input.value;
+    if (opening) {
+      const field = input.dataset.openingField;
+      opening[field] = input.value;
+      if (isArchDimensionField(field)) {
+        syncArchOpeningProjection(opening);
+        refreshOpeningProjectionFields(opening);
+      }
+      updateLinkedOpeningFields(opening, wall.id, field);
+      if (room) syncOpeningToSharedWalls(room, wall, opening);
+      renderPlanOnly();
+      requestModelRender();
+      refreshMetrics();
+    }
   }
 
   if (activePage === "record") {
