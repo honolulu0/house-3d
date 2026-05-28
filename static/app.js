@@ -860,6 +860,7 @@ function modelPageHtml() {
 
       <section class="model-workbench">
         <div class="plan-panel">
+          ${mobileLayoutSwitcherHtml(building)}
           <div class="section-title">
             <h2>平面布局</h2>
             <div class="plan-actions">
@@ -894,6 +895,24 @@ function modelPageHtml() {
         </div>
       </section>
     </main>
+  `;
+}
+
+function mobileLayoutSwitcherHtml(building) {
+  return `
+    <div class="mobile-layout-switcher">
+      <div class="mobile-switch-row">
+        <label>房子
+          <select data-mobile-building-select>
+            ${state.buildings.map((item) => `<option value="${html(item.id)}" ${item.id === state.activeBuildingId ? "selected" : ""}>${html(item.name)}</option>`).join("")}
+          </select>
+        </label>
+        <button class="primary" data-action="layout-add-room">新增房间</button>
+      </div>
+      <div class="mobile-room-tabs">
+        ${building.rooms.map(roomTabHtml).join("")}
+      </div>
+    </div>
   `;
 }
 
@@ -1058,8 +1077,21 @@ function centerPlanScroll() {
   const scroll = document.querySelector("[data-plan-scroll]");
   if (!scroll) return;
   requestAnimationFrame(() => {
-    scroll.scrollLeft = Math.max(0, (scroll.scrollWidth - scroll.clientWidth) / 2);
-    scroll.scrollTop = Math.max(0, (scroll.scrollHeight - scroll.clientHeight) / 2);
+    const room = selectedRoom();
+    const view = planViewport();
+    const canvas = planCanvasSize(view);
+    const scale = currentPlanScale();
+    if (!room?.layout) {
+      scroll.scrollLeft = Math.max(0, (scroll.scrollWidth - scroll.clientWidth) / 2);
+      scroll.scrollTop = Math.max(0, (scroll.scrollHeight - scroll.clientHeight) / 2);
+      return;
+    }
+    const roomCenterX = (room.layout.x + room.layout.width / 2) * scale + planMetrics.padding;
+    const roomCenterY = (room.layout.y + room.layout.depth / 2) * scale + planMetrics.padding;
+    const canvasX = ((roomCenterX - view.x) / view.width) * canvas.width;
+    const canvasY = ((roomCenterY - view.y) / view.height) * canvas.height;
+    scroll.scrollLeft = Math.max(0, Math.min(scroll.scrollWidth - scroll.clientWidth, canvasX - scroll.clientWidth / 2));
+    scroll.scrollTop = Math.max(0, Math.min(scroll.scrollHeight - scroll.clientHeight, canvasY - scroll.clientHeight / 2));
   });
 }
 
@@ -2194,6 +2226,7 @@ appEl.addEventListener("click", (event) => {
     ensureSelection();
     scheduleSave();
     render();
+    centerPlanScroll();
   }
   if (action === "rotate-preview") {
     const room = activeRoom();
@@ -2234,6 +2267,11 @@ appEl.addEventListener("change", (event) => {
     renderPlanOnly();
     renderModelPropertiesOnly();
     requestModelRender();
+  }
+  if (target.matches("[data-mobile-building-select]")) {
+    setActiveBuilding(target.value);
+    scheduleSave();
+    render();
   }
   if (target.matches("[data-action='layout-toggle-snap']")) {
     layoutSnap = target.checked;

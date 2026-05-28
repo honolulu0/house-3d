@@ -841,6 +841,10 @@ label {
   display: none;
 }
 
+.mobile-layout-switcher {
+  display: none;
+}
+
 @media (min-width: 820px) {
   .topbar {
     grid-template-columns: 1.2fr 1fr;
@@ -920,6 +924,90 @@ label {
 }
 
 @media (max-width: 819px) {
+  .topbar {
+    position: static;
+    gap: 8px;
+  }
+
+  .brand-row h1,
+  .compact-label,
+  .sync-state,
+  .page-switch,
+  .model-summary,
+  .building-panel,
+  .model-properties,
+  .model-view-band {
+    display: none;
+  }
+
+  .actions {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .actions [data-action="export-json"],
+  .actions [data-action="import-json"] {
+    display: none;
+  }
+
+  .model-page {
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .model-workbench {
+    gap: 8px;
+  }
+
+  .plan-panel {
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .plan-panel > .section-title {
+    align-items: start;
+  }
+
+  .plan-actions {
+    grid-template-columns: repeat(3, minmax(0, auto));
+  }
+
+  .plan-actions [data-action="layout-delete-room"] {
+    display: none;
+  }
+
+  .plan-scroll {
+    height: calc(100vh - 330px);
+    min-height: 430px;
+    border-radius: 8px;
+  }
+
+  .mobile-layout-switcher {
+    display: grid;
+    gap: 8px;
+  }
+
+  .mobile-switch-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: end;
+  }
+
+  .mobile-switch-row button {
+    min-width: 98px;
+  }
+
+  .mobile-room-tabs {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+
+  .mobile-room-tabs .room-tab {
+    min-width: 116px;
+  }
+
   .mobile-quick-entry {
     position: sticky;
     bottom: 0;
@@ -932,6 +1020,10 @@ label {
     background: rgba(246, 247, 249, 0.96);
     box-shadow: 0 -10px 26px rgba(23, 32, 28, 0.12);
     backdrop-filter: blur(14px);
+  }
+
+  .footer-space {
+    height: 0;
   }
 
   .quick-head {
