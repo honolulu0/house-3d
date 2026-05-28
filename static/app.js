@@ -47,6 +47,7 @@ let state = null;
 let saveTimer = null;
 let saving = false;
 let pendingPhotoWallId = null;
+let buildingDialogOpen = false;
 let threeModulePromise = null;
 let THREE = null;
 let modelScene = null;
@@ -96,10 +97,22 @@ function newLayoutRoom(index) {
   return room;
 }
 
+function newBuilding(index) {
+  const room = newLayoutRoom(1);
+  return {
+    id: makeId("building"),
+    name: `房子 ${index}`,
+    notes: "",
+    rooms: [room],
+    activeRoomId: room.id,
+  };
+}
+
 function normalizeProject(project) {
-  const firstRoom = newRoom(1);
+  const raw = project || {};
+  const firstBuilding = newBuilding(1);
   const merged = {
-    version: 2,
+    version: 3,
     projectName: "木墙板量房与布局建模",
     panelHeight: 1.2,
     wastePercent: 10,
@@ -108,11 +121,14 @@ function normalizeProject(project) {
       width: 0.12,
       effectiveWidth: 0.115,
     },
-    rooms: [firstRoom],
-    activeRoomId: firstRoom.id,
+    buildings: [],
+    activeBuildingId: firstBuilding.id,
+    rooms: [],
+    activeRoomId: firstBuilding.activeRoomId,
     updatedAt: "",
-    ...(project || {}),
+    ...raw,
   };
+  merged.version = 3;
 
   merged.board = {
     length: 2.4,
@@ -121,11 +137,45 @@ function normalizeProject(project) {
     ...(merged.board || {}),
   };
 
-  if (!Array.isArray(merged.rooms) || merged.rooms.length === 0) {
-    merged.rooms = [firstRoom];
+  if (Array.isArray(raw.buildings) && raw.buildings.length > 0) {
+    merged.buildings = raw.buildings;
+  } else {
+    const legacyRooms = Array.isArray(raw.rooms) && raw.rooms.length ? raw.rooms : firstBuilding.rooms;
+    merged.buildings = [
+      {
+        id: makeId("building"),
+        name: "房子 1",
+        notes: "",
+        rooms: legacyRooms,
+        activeRoomId: merged.activeRoomId || legacyRooms[0]?.id,
+      },
+    ];
   }
 
-  merged.rooms.forEach((room, roomIndex) => {
+  merged.buildings.forEach((building, buildingIndex) => {
+    building.id = building.id || makeId("building");
+    building.name = building.name || `房子 ${buildingIndex + 1}`;
+    building.notes = building.notes || "";
+    if (!Array.isArray(building.rooms) || building.rooms.length === 0) {
+      building.rooms = [newLayoutRoom(1)];
+    }
+    building.rooms.forEach((room, roomIndex) => normalizeRoom(room, roomIndex));
+    if (!building.rooms.some((room) => room.id === building.activeRoomId)) {
+      building.activeRoomId = building.rooms[0].id;
+    }
+  });
+
+  if (!merged.buildings.some((building) => building.id === merged.activeBuildingId)) {
+    merged.activeBuildingId = merged.buildings[0].id;
+  }
+
+  const building = merged.buildings.find((item) => item.id === merged.activeBuildingId) || merged.buildings[0];
+  merged.activeRoomId = building.activeRoomId;
+  merged.rooms = building.rooms;
+  return merged;
+}
+
+function normalizeRoom(room, roomIndex) {
     room.id = room.id || makeId("room");
     room.name = room.name || `房间 ${roomIndex + 1}`;
     room.notes = room.notes || "";
@@ -147,12 +197,6 @@ function normalizeProject(project) {
       wall.photos = Array.isArray(wall.photos) ? wall.photos : [];
     });
     ensureRoomLayout(room, roomIndex);
-  });
-
-  if (!merged.rooms.some((room) => room.id === merged.activeRoomId)) {
-    merged.activeRoomId = merged.rooms[0].id;
-  }
-  return merged;
 }
 
 function ensureRoomLayout(room, index) {
@@ -218,6 +262,24 @@ function activeRoom() {
   return state.rooms.find((room) => room.id === state.activeRoomId) || state.rooms[0];
 }
 
+function activeBuilding() {
+  return state.buildings.find((building) => building.id === state.activeBuildingId) || state.buildings[0];
+}
+
+function setActiveBuilding(buildingId) {
+  const building = state.buildings.find((item) => item.id === buildingId);
+  if (!building) return;
+  state.activeBuildingId = building.id;
+  state.rooms = building.rooms;
+  state.activeRoomId = building.activeRoomId;
+  selectedRoomId = state.activeRoomId;
+  ensureSelection();
+}
+
+function allRooms() {
+  return state.buildings.flatMap((building) => building.rooms.map((room) => ({ building, room })));
+}
+
 function selectedRoom() {
   return state.rooms.find((room) => room.id === selectedRoomId) || activeRoom();
 }
@@ -229,6 +291,11 @@ function selectedWall() {
 
 function ensureSelection() {
   if (!state?.rooms?.length) return;
+  const building = activeBuilding();
+  state.rooms = building.rooms;
+  if (!state.rooms.some((room) => room.id === state.activeRoomId)) {
+    state.activeRoomId = building.activeRoomId || state.rooms[0].id;
+  }
   if (!state.rooms.some((room) => room.id === selectedRoomId)) {
     selectedRoomId = state.activeRoomId || state.rooms[0].id;
   }
@@ -236,6 +303,8 @@ function ensureSelection() {
   if (!room?.walls.some((wall) => wall.id === selectedWallId)) {
     selectedWallId = room?.walls[0]?.id || null;
   }
+  building.activeRoomId = selectedRoomId;
+  state.activeRoomId = selectedRoomId;
 }
 
 function findWall(wallId) {
@@ -313,9 +382,9 @@ function calcRoom(room) {
 }
 
 function calcProject() {
-  return state.rooms.reduce(
+  return allRooms().reduce(
     (total, room) => {
-      const value = calcRoom(room);
+      const value = calcRoom(room.room);
       total.gross += value.gross;
       total.deduction += value.deduction;
       total.net += value.net;
@@ -357,9 +426,10 @@ async function saveProject() {
   try {
     const result = await requestJson("/api/project", {
       method: "PUT",
-      body: JSON.stringify({ project: state }),
+      body: JSON.stringify({ project: projectForSave() }),
     });
     state.updatedAt = result.project.updatedAt;
+    state.version = 3;
     setSyncState("已保存");
   } catch (error) {
     console.error(error);
@@ -369,12 +439,28 @@ async function saveProject() {
   }
 }
 
+function projectForSave() {
+  const building = activeBuilding();
+  if (building) {
+    building.activeRoomId = state.activeRoomId;
+  }
+  return {
+    ...state,
+    version: 3,
+    rooms: undefined,
+  };
+}
+
 async function loadProject() {
   const result = await requestJson("/api/project");
+  const needsMigration = !Array.isArray(result.project?.buildings) || result.project.version !== 3;
   state = normalizeProject(result.project);
   selectedRoomId = state.activeRoomId;
   ensureSelection();
   render();
+  if (needsMigration) {
+    scheduleSave();
+  }
 }
 
 function render() {
@@ -383,6 +469,7 @@ function render() {
   appEl.innerHTML = `
     ${headerHtml()}
     ${activePage === "model" ? modelPageHtml() : recordPageHtml()}
+    ${buildingDialogOpen ? buildingDialogHtml() : ""}
     <div class="footer-space"></div>
   `;
   if (activePage === "model") {
@@ -415,6 +502,7 @@ function headerHtml() {
           ${
             activePage === "model"
               ? `
+                <button class="primary" data-action="add-building">新增房子</button>
                 <button class="primary" data-action="layout-add-room">新增房间</button>
                 <button class="${drawMode ? "active" : ""}" data-action="layout-toggle-draw">绘制</button>
                 <button data-action="export-json">备份</button>
@@ -439,6 +527,13 @@ function recordPageHtml() {
     <div class="layout">
       <aside class="rooms panel">
         <section class="section">
+          <div class="section-title">
+            <h2>房子</h2>
+            <button data-action="add-building">新增房子</button>
+          </div>
+          <div class="room-tabs">
+            ${state.buildings.map(buildingTabHtml).join("")}
+          </div>
           <div class="section-title">
             <h2>房间</h2>
           </div>
@@ -494,6 +589,43 @@ function roomTabHtml(room) {
   return `<button class="room-tab${activeClass}" data-action="select-room" data-room-id="${html(room.id)}">
     <span data-room-label="${html(room.id)}">${html(room.name)}</span>
   </button>`;
+}
+
+function buildingTabHtml(building) {
+  const activeClass = building.id === state.activeBuildingId ? " active" : "";
+  return `<button class="room-tab${activeClass}" data-action="select-building" data-building-id="${html(building.id)}">
+    <span data-building-label="${html(building.id)}">${html(building.name)}</span>
+  </button>`;
+}
+
+function buildingDialogHtml() {
+  return `
+    <div class="modal-backdrop" data-action="close-building-dialog">
+      <section class="modal-card" role="dialog" aria-modal="true" aria-label="新增房子" data-modal-card>
+        <div class="section-title">
+          <h2>新增房子</h2>
+          <button data-action="close-building-dialog">关闭</button>
+        </div>
+        <div class="create-options">
+          <button class="primary create-option" data-action="create-building-empty">
+            <strong>空房子</strong>
+            <span>新建一栋，包含一个默认房间。</span>
+          </button>
+          ${state.buildings.map(buildingCloneOptionHtml).join("")}
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function buildingCloneOptionHtml(building) {
+  const roomCount = Array.isArray(building.rooms) ? building.rooms.length : 0;
+  return `
+    <button class="create-option" data-action="clone-building" data-source-building-id="${html(building.id)}">
+      <strong>复制 ${html(building.name)}</strong>
+      <span>${roomCount} 个房间，包含布局、墙体尺寸、门窗和贴图。</span>
+    </button>
+  `;
 }
 
 function metricHtml(label, key, emphasis) {
@@ -676,6 +808,7 @@ function photoHtml(wall, photo) {
 }
 
 function modelPageHtml() {
+  const building = activeBuilding();
   const room = selectedRoom();
   const wall = selectedWall();
   const totalArea = state.rooms.reduce((sum, item) => sum + numeric(item.layout.width) * numeric(item.layout.depth), 0);
@@ -683,16 +816,16 @@ function modelPageHtml() {
     <main class="model-page">
       <section class="model-summary">
         <div class="metric emphasis">
+          <strong>${state.buildings.length}栋</strong>
+          <span>项目房子</span>
+        </div>
+        <div class="metric">
           <strong>${state.rooms.length}间</strong>
-          <span>布局房间</span>
+          <span>${html(building.name)}房间</span>
         </div>
         <div class="metric">
           <strong>${formatNumber(totalArea)}㎡</strong>
-          <span>平面面积</span>
-        </div>
-        <div class="metric">
-          <strong>${html(room?.name || "-")}</strong>
-          <span>当前房间</span>
+          <span>当前栋面积</span>
         </div>
         <label class="toggle-control">
           <input type="checkbox" data-action="layout-toggle-snap" ${layoutSnap ? "checked" : ""} />
@@ -702,6 +835,27 @@ function modelPageHtml() {
           <input type="checkbox" data-action="layout-toggle-shared" ${sharedWallLink ? "checked" : ""} />
           <span>共墙联动</span>
         </label>
+      </section>
+
+      <section class="building-panel panel section">
+        <div class="section-title">
+          <h2>房子</h2>
+          <div class="building-actions">
+            <button data-action="add-building">新增房子</button>
+            <button class="danger" data-action="delete-building" ${state.buildings.length <= 1 ? "disabled" : ""}>删除当前栋</button>
+          </div>
+        </div>
+        <div class="building-row">
+          ${state.buildings.map(buildingTabHtml).join("")}
+        </div>
+        <div class="room-form">
+          <label>房子名称
+            <input data-building-field="name" value="${html(building.name)}" />
+          </label>
+          <label>备注
+            <input data-building-field="notes" value="${html(building.notes)}" placeholder="例如：1号楼，东侧户型" />
+          </label>
+        </div>
       </section>
 
       <section class="model-workbench">
@@ -1054,6 +1208,7 @@ function selectRoom(roomId) {
   if (!room) return;
   selectedRoomId = room.id;
   state.activeRoomId = room.id;
+  activeBuilding().activeRoomId = room.id;
   if (!room.walls.some((wall) => wall.id === selectedWallId)) {
     selectedWallId = room.walls[0]?.id || null;
   }
@@ -1064,6 +1219,7 @@ function selectWall(wallId) {
   if (!room) return;
   selectedRoomId = room.id;
   state.activeRoomId = room.id;
+  activeBuilding().activeRoomId = room.id;
   selectedWallId = wallId;
 }
 
@@ -1122,11 +1278,12 @@ function refreshMetrics() {
   const project = calcProject();
   const room = activeRoom();
   const roomTotal = calcRoom(room);
+  const roomCount = allRooms().length;
 
   setMetric("project-net", `${formatNumber(project.net)}㎡`);
   setMetric("project-purchase", `${formatNumber(project.purchase)}㎡`);
   setMetric("project-boards", `${project.boards}块`);
-  setMetric("project-rooms", `${state.rooms.length}间`);
+  setMetric("project-rooms", `${state.buildings.length}栋/${roomCount}间`);
   setMetric("room-net", `${formatNumber(roomTotal.net)}㎡`);
   setMetric("room-deduction", `${formatNumber(roomTotal.deduction)}㎡`);
   setMetric("room-purchase", `${formatNumber(roomTotal.purchase)}㎡`);
@@ -1154,6 +1311,7 @@ function addRoom() {
   const room = newRoom(state.rooms.length + 1);
   state.rooms.push(room);
   state.activeRoomId = room.id;
+  activeBuilding().activeRoomId = room.id;
   selectedRoomId = room.id;
   selectedWallId = room.walls[0]?.id || null;
   scheduleSave();
@@ -1176,12 +1334,88 @@ function addLayoutRoom(layout) {
   render();
 }
 
+function addBuilding() {
+  const building = newBuilding(state.buildings.length + 1);
+  state.buildings.push(building);
+  setActiveBuilding(building.id);
+  selectedWallId = selectedRoom()?.walls[0]?.id || null;
+  scheduleSave();
+  render();
+}
+
+function cloneBuilding(sourceBuildingId) {
+  const source = state.buildings.find((building) => building.id === sourceBuildingId);
+  if (!source) return;
+  const building = cloneBuildingData(source, state.buildings.length + 1);
+  state.buildings.push(building);
+  setActiveBuilding(building.id);
+  selectedWallId = selectedRoom()?.walls[0]?.id || null;
+  buildingDialogOpen = false;
+  scheduleSave();
+  render();
+}
+
+function cloneBuildingData(source, index) {
+  const roomIdMap = new Map();
+  const wallIdMap = new Map();
+  const openingIdMap = new Map();
+  const rooms = source.rooms.map((room, roomIndex) => {
+    const cloned = structuredCloneSafe(room);
+    const newRoomId = makeId("room");
+    roomIdMap.set(room.id, newRoomId);
+    cloned.id = newRoomId;
+    cloned.name = `${room.name || `房间 ${roomIndex + 1}`} 副本`;
+    cloned.walls = cloned.walls.map((wall) => {
+      const newWallId = makeId("wall");
+      wallIdMap.set(wall.id, newWallId);
+      return {
+        ...wall,
+        id: newWallId,
+        openings: (wall.openings || []).map((opening) => {
+          const newOpeningId = makeId("opening");
+          openingIdMap.set(opening.id, newOpeningId);
+          return { ...opening, id: newOpeningId };
+        }),
+        photos: Array.isArray(wall.photos) ? wall.photos.map((photo) => ({ ...photo })) : [],
+      };
+    });
+    return cloned;
+  });
+  return {
+    id: makeId("building"),
+    name: `${source.name || `房子 ${index}`} 副本`,
+    notes: source.notes || "",
+    rooms,
+    activeRoomId: roomIdMap.get(source.activeRoomId) || rooms[0]?.id,
+  };
+}
+
+function structuredCloneSafe(value) {
+  if (typeof structuredClone === "function") {
+    return structuredClone(value);
+  }
+  return JSON.parse(JSON.stringify(value));
+}
+
+function deleteBuilding() {
+  if (state.buildings.length <= 1) return;
+  if (!window.confirm("确定删除当前这栋房子及其所有房间吗？")) return;
+  const currentId = state.activeBuildingId;
+  state.buildings = state.buildings.filter((building) => building.id !== currentId);
+  setActiveBuilding(state.buildings[0].id);
+  selectedWallId = selectedRoom()?.walls[0]?.id || null;
+  scheduleSave();
+  render();
+}
+
 function deleteRoom(roomId) {
   if (state.rooms.length <= 1) return;
   if (!window.confirm("确定删除这个房间吗？")) return;
   state.rooms = state.rooms.filter((room) => room.id !== roomId);
+  activeBuilding().rooms = state.rooms;
   if (state.activeRoomId === roomId || selectedRoomId === roomId) {
     state.activeRoomId = state.rooms[0].id;
+    activeBuilding().activeRoomId = state.rooms[0].id;
     selectedRoomId = state.rooms[0].id;
     selectedWallId = state.rooms[0].walls[0]?.id || null;
   }
@@ -1223,30 +1457,33 @@ function deletePhoto(wallId, photoId) {
 }
 
 function exportJson() {
-  download(`${state.projectName || "wood-panel"}-backup.json`, JSON.stringify(state, null, 2), "application/json");
+  download(`${state.projectName || "wood-panel"}-backup.json`, JSON.stringify(projectForSave(), null, 2), "application/json");
 }
 
 function exportCsv() {
-  const rows = [["房间", "墙面", "墙长m", "墙高m", "毛面积㎡", "扣除㎡", "净面积㎡", "含损耗采购㎡", "估算木板块数", "门窗", "备注"]];
-  state.rooms.forEach((room) => {
-    room.walls.forEach((wall) => {
-      const value = calcWall(wall);
-      const openings = wall.openings
-        .map((opening) => `${opening.label || opening.type} 宽${opening.width || 0} 高${opening.height || 0} 离地${opening.sill || 0} 数${opening.count || 1}`)
-        .join("；");
-      rows.push([
-        room.name,
-        wall.name,
-        wall.length,
-        wall.height,
-        formatNumber(value.gross),
-        formatNumber(value.deduction),
-        formatNumber(value.net),
-        formatNumber(value.purchase),
-        value.boards,
-        openings,
-        wall.notes || room.notes || "",
-      ]);
+  const rows = [["房子", "房间", "墙面", "墙长m", "墙高m", "毛面积㎡", "扣除㎡", "净面积㎡", "含损耗采购㎡", "估算木板块数", "门窗", "备注"]];
+  state.buildings.forEach((building) => {
+    building.rooms.forEach((room) => {
+      room.walls.forEach((wall) => {
+        const value = calcWall(wall);
+        const openings = wall.openings
+          .map((opening) => `${opening.label || opening.type} 宽${opening.width || 0} 高${opening.height || 0} 离地${opening.sill || 0} 数${opening.count || 1}`)
+          .join("；");
+        rows.push([
+          building.name,
+          room.name,
+          wall.name,
+          wall.length,
+          wall.height,
+          formatNumber(value.gross),
+          formatNumber(value.deduction),
+          formatNumber(value.net),
+          formatNumber(value.purchase),
+          value.boards,
+          openings,
+          wall.notes || room.notes || building.notes || "",
+        ]);
+      });
     });
   });
   const csv = rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
@@ -1892,10 +2129,30 @@ appEl.addEventListener("pointerup", finishPreviewDrag);
 appEl.addEventListener("pointercancel", finishPreviewDrag);
 
 appEl.addEventListener("click", (event) => {
+  const backdrop = event.target.closest(".modal-backdrop");
+  if (backdrop && !event.target.closest("[data-modal-card]")) {
+    buildingDialogOpen = false;
+    render();
+    return;
+  }
   const button = event.target.closest("button");
   if (!button || !state) return;
 
   const action = button.dataset.action;
+  if (action === "close-building-dialog") {
+    buildingDialogOpen = false;
+    render();
+    return;
+  }
+  if (action === "create-building-empty") {
+    buildingDialogOpen = false;
+    addBuilding();
+    return;
+  }
+  if (action === "clone-building") {
+    cloneBuilding(button.dataset.sourceBuildingId);
+    return;
+  }
   if (action === "switch-page") {
     activePage = button.dataset.page || "model";
     window.localStorage.setItem("woodPanelActivePage", activePage);
@@ -1904,6 +2161,11 @@ appEl.addEventListener("click", (event) => {
   }
   if (action === "add-room") addRoom();
   if (action === "layout-add-room") addLayoutRoom();
+  if (action === "add-building") {
+    buildingDialogOpen = true;
+    render();
+  }
+  if (action === "delete-building") deleteBuilding();
   if (action === "layout-toggle-draw") {
     drawMode = !drawMode;
     render();
@@ -1920,8 +2182,14 @@ appEl.addEventListener("click", (event) => {
   }
   if (action === "layout-delete-room") deleteRoom(selectedRoomId);
   if (action === "delete-room") deleteRoom(button.dataset.roomId);
+  if (action === "select-building") {
+    setActiveBuilding(button.dataset.buildingId);
+    scheduleSave();
+    render();
+  }
   if (action === "select-room") {
     state.activeRoomId = button.dataset.roomId;
+    activeBuilding().activeRoomId = state.activeRoomId;
     selectedRoomId = button.dataset.roomId;
     ensureSelection();
     scheduleSave();
@@ -2004,6 +2272,15 @@ appEl.addEventListener("input", (event) => {
       if (heading) heading.textContent = input.value || "未命名房间";
       renderPlanOnly();
       requestModelRender();
+    }
+  }
+
+  if (input.dataset.buildingField) {
+    const building = activeBuilding();
+    building[input.dataset.buildingField] = input.value;
+    if (input.dataset.buildingField === "name") {
+      const label = document.querySelector(`[data-building-label="${building.id}"]`);
+      if (label) label.textContent = input.value || "未命名房子";
     }
   }
 

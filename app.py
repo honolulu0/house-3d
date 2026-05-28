@@ -74,8 +74,15 @@ def default_room() -> dict[str, Any]:
 
 def default_project() -> dict[str, Any]:
     room = default_room()
+    building = {
+        "id": new_id("building"),
+        "name": "房子 1",
+        "notes": "",
+        "rooms": [room],
+        "activeRoomId": room["id"],
+    }
     return {
-        "version": 2,
+        "version": 3,
         "projectName": "木墙板量房与布局建模",
         "panelHeight": 1.2,
         "wastePercent": 10,
@@ -84,7 +91,8 @@ def default_project() -> dict[str, Any]:
             "width": 0.12,
             "effectiveWidth": 0.115,
         },
-        "rooms": [room],
+        "buildings": [building],
+        "activeBuildingId": building["id"],
         "activeRoomId": room["id"],
         "updatedAt": now_iso(),
     }
