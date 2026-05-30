@@ -86,9 +86,9 @@ def default_project() -> dict[str, Any]:
         "activeRoomId": room["id"],
     }
     return {
-        "version": 3,
+        "version": 4,
         "projectName": "木墙板量房与布局建模",
-        "panelHeight": 1.2,
+        "panelHeight": 1.22,
         "wastePercent": 10,
         "board": {
             "length": 2.4,

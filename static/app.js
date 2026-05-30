@@ -22,6 +22,18 @@ const wallFaceRoleLabel = {
   outer: "外墙",
   merged: "合并墙",
 };
+const projectVersion = 4;
+const materialSpec = {
+  plywood: {
+    height: 1.22,
+    length: 2.44,
+  },
+  trim: {
+    width: 0.055,
+    length: 4,
+    rows: 2,
+  },
+};
 const legacyWallNames = new Set([
   "墙 A",
   "墙 B",
@@ -131,11 +143,12 @@ function newBuilding(index) {
 
 function normalizeProject(project) {
   const raw = project || {};
+  const rawVersion = Number(raw.version) || 0;
   const firstBuilding = newBuilding(1);
   const merged = {
-    version: 3,
+    version: projectVersion,
     projectName: "木墙板量房与布局建模",
-    panelHeight: 1.2,
+    panelHeight: materialSpec.plywood.height,
     wastePercent: 10,
     board: {
       length: 2.4,
@@ -149,7 +162,10 @@ function normalizeProject(project) {
     updatedAt: "",
     ...raw,
   };
-  merged.version = 3;
+  merged.version = projectVersion;
+  if (rawVersion < projectVersion && Math.abs(numeric(raw.panelHeight) - 1.2) < 0.001) {
+    merged.panelHeight = materialSpec.plywood.height;
+  }
 
   merged.board = {
     length: 2.4,
@@ -710,7 +726,7 @@ function setWallLengthFromModel(room, wall, value) {
 
 function calcOpening(opening, faceMultiplier = 1) {
   if (!isOpeningNoPanel(opening)) return 0;
-  const panelHeight = numeric(state.panelHeight);
+  const panelHeight = panelHeightMeters();
   const width = numeric(opening.width);
   const height = numeric(opening.height);
   const sill = numeric(opening.sill);
@@ -740,57 +756,135 @@ function openingExportText(opening) {
   return base.join(" ");
 }
 
+function panelHeightMeters() {
+  return numeric(state?.panelHeight) || materialSpec.plywood.height;
+}
+
+function gridSquareSide(panelHeight = panelHeightMeters()) {
+  const side = (panelHeight - (materialSpec.trim.rows + 1) * materialSpec.trim.width) / materialSpec.trim.rows;
+  return Math.max(0, side);
+}
+
+function gridTrimMaterial(panelLength, panelHeight = panelHeightMeters()) {
+  const length = Math.max(0, Number(panelLength) || 0);
+  const squareSide = gridSquareSide(panelHeight);
+  const trimWidth = materialSpec.trim.width;
+  const moduleLength = squareSide + trimWidth;
+  const gridColumns = squareSide > 0 && moduleLength > 0 && length > trimWidth
+    ? Math.max(0, Math.floor((length - trimWidth) / moduleLength))
+    : 0;
+  const gridDecoratedLength = gridColumns > 0 ? gridColumns * squareSide + (gridColumns + 1) * trimWidth : 0;
+  const trimHorizontalLength = length > 0 ? (materialSpec.trim.rows + 1) * length : 0;
+  const trimVerticalLength = gridColumns > 0 ? (gridColumns + 1) * materialSpec.trim.rows * squareSide : 0;
+  return {
+    gridSquareSide: squareSide,
+    gridColumns,
+    squareCount: gridColumns * materialSpec.trim.rows,
+    gridDecoratedLength,
+    gridUnusedLength: Math.max(0, length - gridDecoratedLength),
+    trimHorizontalLength,
+    trimVerticalLength,
+    trimLength: trimHorizontalLength + trimVerticalLength,
+  };
+}
+
+function finalizeMaterialTotals(total) {
+  const plywoodSheets = total.panelLength > 0 ? Math.ceil(total.panelLength / materialSpec.plywood.length) : 0;
+  const plywoodRemainderLength = Math.max(0, plywoodSheets * materialSpec.plywood.length - total.panelLength);
+  const trimSticks = total.trimLength > 0 ? Math.ceil(total.trimLength / materialSpec.trim.length) : 0;
+  const trimRemainderLength = Math.max(0, trimSticks * materialSpec.trim.length - total.trimLength);
+  const squareSide = gridSquareSide();
+  const trimRemainderUsablePieces = squareSide > 0 ? Math.floor(trimRemainderLength / squareSide) : 0;
+  const trimRemainderUsableLength = trimRemainderUsablePieces * squareSide;
+  return {
+    ...total,
+    purchase: total.net,
+    boards: plywoodSheets,
+    plywoodSheets,
+    plywoodRemainderLength,
+    trimSticks,
+    trimRemainderLength,
+    trimRemainderUsablePieces,
+    trimRemainderUsableLength,
+    trimRemainderShortLength: Math.max(0, trimRemainderLength - trimRemainderUsableLength),
+  };
+}
+
 function calcWall(wall, room = findRoomForWall(wall.id)) {
-  const panelHeight = numeric(state.panelHeight);
+  const panelHeight = panelHeightMeters();
   const index = wallIndex(room, wall?.id);
-  const panelLength = room && index >= 0 ? effectiveWallPanelLength(wall, room, index) : { totalLength: numeric(wall.length), faceCount: 1, mergeLength: 0, oppositeRole: "outer" };
-  const gross = panelLength.totalLength * panelHeight;
-  const deduction = wall.openings.reduce((sum, opening) => sum + calcOpening(opening, panelLength.faceCount), 0);
+  const panelLengthData = room && index >= 0 ? effectiveWallPanelLength(wall, room, index) : { totalLength: numeric(wall.length), faceCount: 1, mergeLength: 0, oppositeRole: "outer" };
+  const gross = panelLengthData.totalLength * panelHeight;
+  const deduction = (wall?.openings || []).reduce((sum, opening) => sum + calcOpening(opening, panelLengthData.faceCount), 0);
   const net = Math.max(0, gross - deduction);
-  const purchase = net * (1 + numeric(state.wastePercent) / 100);
-  const effectiveWidth = numeric(state.board.effectiveWidth) || numeric(state.board.width);
-  const boardArea = numeric(state.board.length) * effectiveWidth;
-  const boards = boardArea > 0 ? Math.ceil(purchase / boardArea) : 0;
-  return { gross, deduction, net, purchase, boards, ...panelLength };
+  const wallPanelLength = panelHeight > 0 ? net / panelHeight : 0;
+  const trim = gridTrimMaterial(wallPanelLength, panelHeight);
+  return {
+    ...finalizeMaterialTotals({
+      ...emptyAreaTotals(),
+      gross,
+      deduction,
+      net,
+      panelLength: wallPanelLength,
+      ...trim,
+    }),
+    ...panelLengthData,
+    panelLength: wallPanelLength,
+  };
 }
 
 function calcRoom(room) {
-  return room.walls.reduce(
+  return finalizeMaterialTotals(room.walls.reduce(
     (total, wall) => {
       const value = calcWall(wall, room);
-      total.gross += value.gross;
-      total.deduction += value.deduction;
-      total.net += value.net;
-      total.purchase += value.purchase;
-      total.boards += value.boards;
-      return total;
+      return addAreaTotals(total, value);
     },
-    { gross: 0, deduction: 0, net: 0, purchase: 0, boards: 0 },
-  );
+    emptyAreaTotals(),
+  ));
 }
 
 function addAreaTotals(total, value) {
   total.gross += value.gross;
   total.deduction += value.deduction;
   total.net += value.net;
-  total.purchase += value.purchase;
-  total.boards += value.boards;
+  total.panelLength += value.panelLength;
+  total.squareCount += value.squareCount;
+  total.gridColumns += value.gridColumns;
+  total.gridDecoratedLength += value.gridDecoratedLength;
+  total.gridUnusedLength += value.gridUnusedLength;
+  total.trimHorizontalLength += value.trimHorizontalLength;
+  total.trimVerticalLength += value.trimVerticalLength;
+  total.trimLength += value.trimLength;
   return total;
 }
 
 function emptyAreaTotals() {
-  return { gross: 0, deduction: 0, net: 0, purchase: 0, boards: 0 };
+  return {
+    gross: 0,
+    deduction: 0,
+    net: 0,
+    purchase: 0,
+    boards: 0,
+    panelLength: 0,
+    squareCount: 0,
+    gridColumns: 0,
+    gridDecoratedLength: 0,
+    gridUnusedLength: 0,
+    trimHorizontalLength: 0,
+    trimVerticalLength: 0,
+    trimLength: 0,
+  };
 }
 
 function calcBuilding(building) {
-  return building.rooms.reduce((total, room) => addAreaTotals(total, calcRoom(room)), emptyAreaTotals());
+  return finalizeMaterialTotals(building.rooms.reduce((total, room) => addAreaTotals(total, calcRoom(room)), emptyAreaTotals()));
 }
 
 function calcProject() {
-  return allRooms().reduce(
+  return finalizeMaterialTotals(allRooms().reduce(
     (total, { room }) => addAreaTotals(total, calcRoom(room)),
     emptyAreaTotals(),
-  );
+  ));
 }
 
 async function requestJson(path, options = {}) {
@@ -826,7 +920,7 @@ async function saveProject() {
       body: JSON.stringify({ project: projectForSave() }),
     });
     state.updatedAt = result.project.updatedAt;
-    state.version = 3;
+    state.version = projectVersion;
     setSyncState("已保存");
   } catch (error) {
     console.error(error);
@@ -843,14 +937,14 @@ function projectForSave() {
   }
   return {
     ...state,
-    version: 3,
+    version: projectVersion,
     rooms: undefined,
   };
 }
 
 async function loadProject() {
   const result = await requestJson("/api/project");
-  const needsMigration = !Array.isArray(result.project?.buildings) || result.project.version !== 3;
+  const needsMigration = !Array.isArray(result.project?.buildings) || result.project.version !== projectVersion;
   state = normalizeProject(result.project);
   selectedRoomId = state.activeRoomId;
   ensureSelection();
@@ -940,9 +1034,9 @@ function recordPageHtml() {
             ${state.rooms.map(roomTabHtml).join("")}
           </div>
           <div class="metrics">
-            ${metricHtml("项目净面积", "project-net", true)}
-            ${metricHtml("项目采购", "project-purchase", false)}
-            ${metricHtml("项目木板", "project-boards", false)}
+            ${metricHtml("项目护墙板", "project-net", true)}
+            ${metricHtml("三合板", "project-purchase", false)}
+            ${metricHtml("木条", "project-boards", false)}
             ${metricHtml("房间数", "project-rooms", false)}
           </div>
         </section>
@@ -957,27 +1051,28 @@ function recordPageHtml() {
 }
 
 function materialSettingsHtml() {
+  const squareSide = gridSquareSide();
   return `
     <section class="panel section material-settings">
       <div class="section-title">
         <h2>板材参数</h2>
       </div>
       <div class="settings">
-        <label>墙板高度(m)
+        <label>护墙板高度(m)
           <input data-project-field="panelHeight" inputmode="decimal" value="${html(state.panelHeight)}" />
         </label>
-        <label>损耗(%)
-          <input data-project-field="wastePercent" inputmode="decimal" value="${html(state.wastePercent)}" />
-        </label>
-        <label>单板长度(m)
-          <input data-board-field="length" inputmode="decimal" value="${html(state.board.length)}" />
-        </label>
-        <label>单板宽度(m)
-          <input data-board-field="width" inputmode="decimal" value="${html(state.board.width)}" />
-        </label>
-        <label>有效宽度(m)
-          <input data-board-field="effectiveWidth" inputmode="decimal" value="${html(state.board.effectiveWidth)}" />
-        </label>
+        <div class="setting-note">
+          <strong>${formatNumber(materialSpec.plywood.height)}m × ${formatNumber(materialSpec.plywood.length)}m</strong>
+          <span>三合板规格</span>
+        </div>
+        <div class="setting-note">
+          <strong>${formatNumber(materialSpec.trim.width * 100, 1)}cm × ${formatNumber(materialSpec.trim.length)}m</strong>
+          <span>木条规格</span>
+        </div>
+        <div class="setting-note">
+          <strong data-grid-square-side>${formatNumber(squareSide * 100, 2)}cm</strong>
+          <span>正方形边长</span>
+        </div>
       </div>
     </section>
   `;
@@ -1050,12 +1145,12 @@ function roomHtml(room) {
         </label>
       </div>
       <div class="metrics">
-        ${metricHtml("本房间净面积", "room-net", true)}
-        ${metricHtml("门窗扣除", "room-deduction", false)}
-        ${metricHtml("含损耗采购", "room-purchase", false)}
-        ${metricHtml("估算木板", "room-boards", false)}
+        ${metricHtml("本房间护墙板", "room-net", true)}
+        ${metricHtml("方格", "room-deduction", false)}
+        ${metricHtml("三合板", "room-purchase", false)}
+        ${metricHtml("木条", "room-boards", false)}
       </div>
-      <div class="notice">门窗只扣除墙板高度范围内的重叠部分。</div>
+      <div class="notice">方格按两行计算，不足一格的墙长和短木条余料暂不参与本次用量。</div>
     </section>
 
     ${roomPreviewHtml(room)}
@@ -1139,9 +1234,9 @@ function wallHtml(wall) {
         <button data-action="choose-photo" data-wall-id="${html(wall.id)}" data-wall-face="inside">拍照</button>
       </div>
       <div class="wall-stats">
-        <div class="wall-stat"><strong data-wall-metric="${html(wall.id)}:gross">0㎡</strong><span>毛面积</span></div>
-        <div class="wall-stat"><strong data-wall-metric="${html(wall.id)}:deduction">0㎡</strong><span>扣除</span></div>
-        <div class="wall-stat"><strong data-wall-metric="${html(wall.id)}:boards">0块</strong><span>木板</span></div>
+        <div class="wall-stat"><strong data-wall-metric="${html(wall.id)}:gross">0㎡</strong><span>护墙板</span></div>
+        <div class="wall-stat"><strong data-wall-metric="${html(wall.id)}:deduction">0个</strong><span>方格</span></div>
+        <div class="wall-stat"><strong data-wall-metric="${html(wall.id)}:boards">0根</strong><span>木条</span></div>
       </div>
       <div class="section">
         <label>墙面备注
@@ -1375,9 +1470,9 @@ function wallAreaSummaryHtml() {
   return `
     <section class="wall-area-panel panel section">
       <div class="section-title wall-area-head">
-        <h2>墙壁面积汇总</h2>
+        <h2>护墙板材料汇总</h2>
         <div class="wall-area-actions">
-          <label>计算高度(m)
+          <label>护墙板高度(m)
             <input data-project-field="panelHeight" inputmode="decimal" value="${html(state.panelHeight)}" />
           </label>
           <button class="blue" data-action="export-excel">导出Excel</button>
@@ -1399,11 +1494,13 @@ function wallAreaSummaryRowsHtml() {
       <tr>
         <td>${html(building.name)}</td>
         <td>${building.rooms.length}</td>
-        <td>${formatNumber(value.gross)}</td>
-        <td>${formatNumber(value.deduction)}</td>
-        <td><strong>${formatNumber(value.net)}</strong></td>
-        <td>${formatNumber(value.purchase)}</td>
-        <td>${value.boards}</td>
+        <td><strong>${formatNumber(value.panelLength)}</strong></td>
+        <td>${formatNumber(value.net)}</td>
+        <td>${value.plywoodSheets}</td>
+        <td>${formatNumber(value.plywoodRemainderLength)}</td>
+        <td>${value.squareCount}</td>
+        <td>${formatNumber(value.trimLength)}</td>
+        <td>${value.trimSticks}</td>
       </tr>
     `;
   });
@@ -1414,11 +1511,13 @@ function wallAreaSummaryRowsHtml() {
         <td>${html(building.name)}</td>
         <td>${html(room.name)}</td>
         <td>${room.walls.length}</td>
-        <td>${formatNumber(value.gross)}</td>
-        <td>${formatNumber(value.deduction)}</td>
-        <td><strong>${formatNumber(value.net)}</strong></td>
-        <td>${formatNumber(value.purchase)}</td>
-        <td>${value.boards}</td>
+        <td><strong>${formatNumber(value.panelLength)}</strong></td>
+        <td>${formatNumber(value.net)}</td>
+        <td>${value.plywoodSheets}</td>
+        <td>${formatNumber(value.plywoodRemainderLength)}</td>
+        <td>${value.squareCount}</td>
+        <td>${formatNumber(value.trimLength)}</td>
+        <td>${value.trimSticks}</td>
       </tr>
     `;
   });
@@ -1433,11 +1532,14 @@ function wallAreaSummaryRowsHtml() {
           <td>${formatNumber(wallLengthForRoom(room, wall))}</td>
           <td>${formatNumber(value.insideFinalLength)}</td>
           <td>${formatNumber(value.outsideFinalLength)}</td>
-          <td>${formatNumber(value.gross)}</td>
-          <td>${formatNumber(value.deduction)}</td>
-          <td><strong>${formatNumber(value.net)}</strong></td>
-          <td>${formatNumber(value.purchase)}</td>
-          <td>${value.boards}</td>
+          <td><strong>${formatNumber(value.panelLength)}</strong></td>
+          <td>${formatNumber(value.net)}</td>
+          <td>${value.plywoodSheets}</td>
+          <td>${formatNumber(value.plywoodRemainderLength)}</td>
+          <td>${value.squareCount}</td>
+          <td>${formatNumber(value.gridUnusedLength)}</td>
+          <td>${formatNumber(value.trimLength)}</td>
+          <td>${value.trimSticks}</td>
         </tr>
       `;
     }),
@@ -1446,11 +1548,14 @@ function wallAreaSummaryRowsHtml() {
     <div class="wall-area-total">
       <strong>全部房子</strong>
       <span>${state.buildings.length}栋 / ${rooms.length}间</span>
-      <span>毛面积 ${formatNumber(project.gross)}㎡</span>
-      <span>扣除 ${formatNumber(project.deduction)}㎡</span>
-      <span>净面积 ${formatNumber(project.net)}㎡</span>
-      <span>采购 ${formatNumber(project.purchase)}㎡</span>
-      <span>木板 ${project.boards}块</span>
+      <span>总长度 ${formatNumber(project.panelLength)}m</span>
+      <span>护墙板 ${formatNumber(project.net)}㎡</span>
+      <span>三合板 ${project.plywoodSheets}张</span>
+      <span>三合板余长 ${formatNumber(project.plywoodRemainderLength)}m</span>
+      <span>方格 ${project.squareCount}个</span>
+      <span>木条 ${project.trimSticks}根</span>
+      <span>木条余料 ${formatNumber(project.trimRemainderLength)}m</span>
+      <span>短余料 ${formatNumber(project.trimRemainderShortLength)}m</span>
     </div>
     <h3 class="wall-area-subtitle">房子汇总</h3>
     <div class="wall-area-table compact">
@@ -1459,11 +1564,13 @@ function wallAreaSummaryRowsHtml() {
           <tr>
             <th>房子</th>
             <th>房间数</th>
-            <th>毛面积㎡</th>
-            <th>扣除㎡</th>
-            <th>净面积㎡</th>
-            <th>采购㎡</th>
-            <th>木板块</th>
+            <th>护墙板长度m</th>
+            <th>护墙板面积㎡</th>
+            <th>三合板张</th>
+            <th>三合板余长m</th>
+            <th>方格个</th>
+            <th>木条用量m</th>
+            <th>木条根</th>
           </tr>
         </thead>
         <tbody>${buildingRows.join("")}</tbody>
@@ -1477,11 +1584,13 @@ function wallAreaSummaryRowsHtml() {
             <th>房子</th>
             <th>房间</th>
             <th>墙面数</th>
-            <th>毛面积㎡</th>
-            <th>扣除㎡</th>
-            <th>净面积㎡</th>
-            <th>采购㎡</th>
-            <th>木板块</th>
+            <th>护墙板长度m</th>
+            <th>护墙板面积㎡</th>
+            <th>三合板张</th>
+            <th>三合板余长m</th>
+            <th>方格个</th>
+            <th>木条用量m</th>
+            <th>木条根</th>
           </tr>
         </thead>
         <tbody>${roomRows.join("")}</tbody>
@@ -1498,11 +1607,14 @@ function wallAreaSummaryRowsHtml() {
             <th>墙长m</th>
             <th>内最终m</th>
             <th>外最终m</th>
-            <th>毛面积㎡</th>
-            <th>扣除㎡</th>
-            <th>净面积㎡</th>
-            <th>采购㎡</th>
-            <th>木板块</th>
+            <th>护墙板长度m</th>
+            <th>护墙板面积㎡</th>
+            <th>三合板张</th>
+            <th>三合板余长m</th>
+            <th>方格个</th>
+            <th>未成格长度m</th>
+            <th>木条用量m</th>
+            <th>木条根</th>
           </tr>
         </thead>
         <tbody>${rows.join("")}</tbody>
@@ -2229,20 +2341,20 @@ function refreshMetrics() {
   const roomTotal = calcRoom(room);
   const roomCount = allRooms().length;
 
-  setMetric("project-net", `${formatNumber(project.net)}㎡`);
-  setMetric("project-purchase", `${formatNumber(project.purchase)}㎡`);
-  setMetric("project-boards", `${project.boards}块`);
+  setMetric("project-net", `${formatNumber(project.panelLength)}m`);
+  setMetric("project-purchase", `${project.plywoodSheets}张`);
+  setMetric("project-boards", `${project.trimSticks}根`);
   setMetric("project-rooms", `${state.buildings.length}栋/${roomCount}间`);
-  setMetric("room-net", `${formatNumber(roomTotal.net)}㎡`);
-  setMetric("room-deduction", `${formatNumber(roomTotal.deduction)}㎡`);
-  setMetric("room-purchase", `${formatNumber(roomTotal.purchase)}㎡`);
-  setMetric("room-boards", `${roomTotal.boards}块`);
+  setMetric("room-net", `${formatNumber(roomTotal.panelLength)}m`);
+  setMetric("room-deduction", `${roomTotal.squareCount}个`);
+  setMetric("room-purchase", `${roomTotal.plywoodSheets}张`);
+  setMetric("room-boards", `${roomTotal.trimSticks}根`);
 
   room.walls.forEach((wall) => {
     const value = calcWall(wall, room);
-    setWallMetric(wall.id, "gross", `${formatNumber(value.gross)}㎡`);
-    setWallMetric(wall.id, "deduction", `${formatNumber(value.deduction)}㎡`);
-    setWallMetric(wall.id, "boards", `${value.boards}块`);
+    setWallMetric(wall.id, "gross", `${formatNumber(value.panelLength)}m`);
+    setWallMetric(wall.id, "deduction", `${value.squareCount}个`);
+    setWallMetric(wall.id, "boards", `${value.trimSticks}根`);
   });
   renderWallAreaSummaryOnly();
 }
@@ -2542,7 +2654,7 @@ function exportJson() {
 }
 
 function exportCsv() {
-  const rows = [["房子", "房间", "墙面", "墙长m", "墙高m", "墙体类型", "合并长度m", "有效铺板长度m", "毛面积㎡", "扣除㎡", "净面积㎡", "含损耗采购㎡", "估算木板块数", "门窗", "备注"]];
+  const rows = [["房子", "房间", "墙面", "墙长m", "墙高m", "墙体类型", "合并长度m", "护墙板长度m", "护墙板面积㎡", "三合板张", "三合板余长m", "方格个", "未成格长度m", "木条用量m", "木条根", "木条余料m", "短余料m", "门窗", "备注"]];
   state.buildings.forEach((building) => {
     building.rooms.forEach((room) => {
       room.walls.forEach((wall) => {
@@ -2558,12 +2670,16 @@ function exportCsv() {
           wall.height,
           `${wallFaceRoleLabel[value.oppositeRole]} / 内${wallFaceNoPanel(wall, "inside", value.oppositeRole) ? "不铺" : `铺${formatNumber(value.insideAvailableLength)}m 最终${formatNumber(value.insideFinalLength)}m`} / 外${wallFaceNoPanel(wall, "outside", value.oppositeRole) ? "不铺" : `铺${formatNumber(value.outsideAvailableLength)}m 最终${formatNumber(value.outsideFinalLength)}m`}`,
           formatNumber(value.mergeLength),
-          formatNumber(value.totalLength),
-          formatNumber(value.gross),
-          formatNumber(value.deduction),
+          formatNumber(value.panelLength),
           formatNumber(value.net),
-          formatNumber(value.purchase),
-          value.boards,
+          value.plywoodSheets,
+          formatNumber(value.plywoodRemainderLength),
+          value.squareCount,
+          formatNumber(value.gridUnusedLength),
+          formatNumber(value.trimLength),
+          value.trimSticks,
+          formatNumber(value.trimRemainderLength),
+          formatNumber(value.trimRemainderShortLength),
           openings,
           wall.notes || room.notes || building.notes || "",
         ]);
@@ -2571,13 +2687,13 @@ function exportCsv() {
     });
   });
   const csv = rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
-  download(`${state.projectName || "wood-panel"}-用量表.csv`, `\ufeff${csv}`, "text/csv;charset=utf-8");
+  download(`${state.projectName || "wood-panel"}-护墙板用量表.csv`, `\ufeff${csv}`, "text/csv;charset=utf-8");
 }
 
 function exportExcel() {
   const sheets = areaSummaryWorkbookSheets();
   const blob = createXlsxWorkbook(sheets);
-  downloadBlob(`${safeFilename(state.projectName || "wood-panel")}-墙壁面积汇总.xlsx`, blob);
+  downloadBlob(`${safeFilename(state.projectName || "wood-panel")}-护墙板材料汇总.xlsx`, blob);
 }
 
 function areaSummaryWorkbookSheets() {
@@ -2588,11 +2704,15 @@ function areaSummaryWorkbookSheets() {
     return [
       building.name,
       building.rooms.length,
-      roundNumber(value.gross),
-      roundNumber(value.deduction),
+      roundNumber(value.panelLength),
       roundNumber(value.net),
-      roundNumber(value.purchase),
-      value.boards,
+      value.plywoodSheets,
+      roundNumber(value.plywoodRemainderLength),
+      value.squareCount,
+      roundNumber(value.trimLength),
+      value.trimSticks,
+      roundNumber(value.trimRemainderLength),
+      roundNumber(value.trimRemainderShortLength),
     ];
   });
   const roomRows = rooms.map(({ building, room }) => {
@@ -2601,11 +2721,15 @@ function areaSummaryWorkbookSheets() {
       building.name,
       room.name,
       room.walls.length,
-      roundNumber(value.gross),
-      roundNumber(value.deduction),
+      roundNumber(value.panelLength),
       roundNumber(value.net),
-      roundNumber(value.purchase),
-      value.boards,
+      value.plywoodSheets,
+      roundNumber(value.plywoodRemainderLength),
+      value.squareCount,
+      roundNumber(value.trimLength),
+      value.trimSticks,
+      roundNumber(value.trimRemainderLength),
+      roundNumber(value.trimRemainderShortLength),
     ];
   });
   const wallRows = rooms.flatMap(({ building, room }) =>
@@ -2620,11 +2744,16 @@ function areaSummaryWorkbookSheets() {
         roundNumber(wallLengthForRoom(room, wall)),
         roundNumber(value.insideFinalLength),
         roundNumber(value.outsideFinalLength),
-        roundNumber(value.gross),
-        roundNumber(value.deduction),
+        roundNumber(value.panelLength),
         roundNumber(value.net),
-        roundNumber(value.purchase),
-        value.boards,
+        value.plywoodSheets,
+        roundNumber(value.plywoodRemainderLength),
+        value.squareCount,
+        roundNumber(value.gridUnusedLength),
+        roundNumber(value.trimLength),
+        value.trimSticks,
+        roundNumber(value.trimRemainderLength),
+        roundNumber(value.trimRemainderShortLength),
         wallRole,
         roundNumber(value.mergeLength),
         wall.openings.map(openingExportText).join("；"),
@@ -2638,24 +2767,26 @@ function areaSummaryWorkbookSheets() {
       name: "全部汇总",
       rows: [
         ["项目", state.projectName || "木墙板量房与布局建模"],
-        ["计算高度(m)", roundNumber(numeric(state.panelHeight))],
-        ["损耗(%)", roundNumber(numeric(state.wastePercent))],
+        ["护墙板高度(m)", roundNumber(panelHeightMeters())],
+        ["三合板规格(m)", `${materialSpec.plywood.height} × ${materialSpec.plywood.length}`],
+        ["木条规格", `${formatNumber(materialSpec.trim.width * 100, 1)}cm × ${materialSpec.trim.length}m`],
+        ["正方形边长(cm)", roundNumber(gridSquareSide() * 100, 2)],
         [],
-        ["范围", "房子数", "房间数", "毛面积㎡", "扣除㎡", "净面积㎡", "采购㎡", "木板块"],
-        ["全部房子", state.buildings.length, rooms.length, roundNumber(project.gross), roundNumber(project.deduction), roundNumber(project.net), roundNumber(project.purchase), project.boards],
+        ["范围", "房子数", "房间数", "护墙板长度m", "护墙板面积㎡", "三合板张", "三合板余长m", "方格个", "木条用量m", "木条根", "木条余料m", "短余料m"],
+        ["全部房子", state.buildings.length, rooms.length, roundNumber(project.panelLength), roundNumber(project.net), project.plywoodSheets, roundNumber(project.plywoodRemainderLength), project.squareCount, roundNumber(project.trimLength), project.trimSticks, roundNumber(project.trimRemainderLength), roundNumber(project.trimRemainderShortLength)],
       ],
     },
     {
       name: "房子汇总",
-      rows: [["房子", "房间数", "毛面积㎡", "扣除㎡", "净面积㎡", "采购㎡", "木板块"], ...buildingRows],
+      rows: [["房子", "房间数", "护墙板长度m", "护墙板面积㎡", "三合板张", "三合板余长m", "方格个", "木条用量m", "木条根", "木条余料m", "短余料m"], ...buildingRows],
     },
     {
       name: "房间汇总",
-      rows: [["房子", "房间", "墙面数", "毛面积㎡", "扣除㎡", "净面积㎡", "采购㎡", "木板块"], ...roomRows],
+      rows: [["房子", "房间", "墙面数", "护墙板长度m", "护墙板面积㎡", "三合板张", "三合板余长m", "方格个", "木条用量m", "木条根", "木条余料m", "短余料m"], ...roomRows],
     },
     {
       name: "墙面明细",
-      rows: [["房子", "房间", "墙面", "墙长m", "内最终m", "外最终m", "毛面积㎡", "扣除㎡", "净面积㎡", "采购㎡", "木板块", "墙体类型", "合并长度m", "门窗", "备注"], ...wallRows],
+      rows: [["房子", "房间", "墙面", "墙长m", "内最终m", "外最终m", "护墙板长度m", "护墙板面积㎡", "三合板张", "三合板余长m", "方格个", "未成格长度m", "木条用量m", "木条根", "木条余料m", "短余料m", "墙体类型", "合并长度m", "门窗", "备注"], ...wallRows],
     },
   ];
 }
@@ -3891,6 +4022,9 @@ appEl.addEventListener("input", (event) => {
       if (title) title.textContent = input.value || "木墙板量房与布局建模";
     }
     if (input.dataset.projectField === "panelHeight") {
+      document.querySelectorAll("[data-grid-square-side]").forEach((target) => {
+        target.textContent = `${formatNumber(gridSquareSide() * 100, 2)}cm`;
+      });
       refreshMetrics();
       renderWallAreaSummaryOnly();
     }

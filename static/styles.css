@@ -166,6 +166,28 @@ label {
   gap: 8px;
 }
 
+.setting-note {
+  display: grid;
+  gap: 4px;
+  min-height: 72px;
+  align-content: center;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fbfcfd;
+}
+
+.setting-note strong {
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.setting-note span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
 .actions {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
