@@ -821,7 +821,7 @@ label {
 
 .plan-panel-face {
   pointer-events: none;
-  stroke: #8b5a2b;
+  stroke: var(--danger);
   stroke-linecap: round;
   stroke-width: 5;
   vector-effect: non-scaling-stroke;

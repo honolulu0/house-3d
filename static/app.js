@@ -3596,7 +3596,7 @@ function addRoomModel(group, room, centerX, centerY) {
         const panelEdge = new THREE.LineSegments(
           new THREE.EdgesGeometry(geometry),
           new THREE.LineBasicMaterial({
-            color: 0x8b5a2b,
+            color: 0xb42318,
             transparent: true,
             opacity: 0.95,
             depthWrite: false,
